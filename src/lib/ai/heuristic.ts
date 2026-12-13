@@ -93,15 +93,23 @@ export function heuristicSummarize(markdown: string, maxSentences = 3): string {
     .join("\n");
 }
 
-/** Lines that start with something to do, as a checklist. Empty when there are none. */
+/** What people write before something they have to do, such as "We need to". */
+const TASK_INTRO =
+  /^(?:(?:(?:i|we|you)\s+)?(?:still\s+)?(?:need|have|must remember)\s+to|(?:i|we|you)\s+(?:must|should)|(?:please\s+)?(?:remember|don't forget|do not forget)\s+to|to-?do:|please)\s+(?!be\b|have\b)/i;
+
+/** Sentences that say something has to be done, as a checklist. Empty when there are none. */
 export function heuristicExtractActions(markdown: string): string {
   const found = new Map<string, string>();
   for (const line of getTextLines(markdown)) {
     const text = line.trim().replace(/^(?:>\s*)*(?:(?:[-*+]|\d+\.)\s+)?/, "");
     if (/^\[[ xX]\]/.test(text)) continue; // already on a checklist
-    const first = text.split(/\s+/)[0].toLowerCase().replace(/[^a-z-]/g, "");
-    if (ACTION_VERBS.has(first) && text.length > 5 && text.length < 150) {
-      found.set(text.toLowerCase(), `- [ ] ${text}`);
+    for (const sentence of text.split(/(?<=[.?!])\s+/)) {
+      if (sentence.endsWith("?")) continue;
+      const task = sentence.replace(TASK_INTRO, "");
+      const first = task.split(/\s+/)[0].toLowerCase().replace(/[^a-z-]/g, "");
+      if (task === sentence && !ACTION_VERBS.has(first)) continue;
+      if (task.length <= 5 || task.length >= 150) continue;
+      found.set(task.toLowerCase(), `- [ ] ${task[0].toUpperCase()}${task.slice(1).replace(/\.$/, "")}`);
     }
   }
   return Array.from(found.values()).join("\n");

@@ -224,7 +224,7 @@ export function MathBlockRenderer({ code }: { code: string }) {
       <div className="absolute top-2 right-2">
         <CopyButton text={code.trim()} label="Copy LaTeX" />
       </div>
-      <div className="space-y-2 overflow-x-auto pr-8 text-xl">
+      <div className="space-y-2 overflow-x-auto overflow-y-hidden py-1 pr-8 text-xl">
         {lines.map((line, i) => (
           <div key={i}>{createElement("math", { display: "block" }, readMath(line))}</div>
         ))}

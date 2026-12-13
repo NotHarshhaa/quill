@@ -5,6 +5,7 @@
  * without moving that state out of the editor.
  */
 export type EditorCommand =
+  | "focus"
   | "find"
   | "typewriter"
   | "undo"

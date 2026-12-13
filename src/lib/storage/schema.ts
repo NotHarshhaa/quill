@@ -35,7 +35,7 @@ export const INITIAL_NOTES: Note[] = [
 Write in Markdown on one side and see the result on the other. Your notes stay in this browser; nothing is sent to a server.
 
 > [!NOTE] Where your notes live
-> Notes, images and older versions are all stored on this device. Make a backup now and then, from **Settings** in the library.
+> Notes, images and older versions are all stored on this device. Make a backup now and then, in **Settings** under More.
 
 ## Try it out
 
@@ -48,7 +48,7 @@ Write in Markdown on one side and see the result on the other. Your notes stay i
 
 ## Link your notes
 
-Put a title in double brackets to link to it: [[Market Checklist]] or [[Ideas & Projects]]. If the note does not exist yet, clicking the link creates it. The knowledge graph shows how everything connects.
+Put a title in double brackets to link to it: [[Market Checklist]] or [[Ideas & Projects]]. If the note does not exist yet, clicking the link creates it. Press **Ctrl+G** to see how everything connects.
 
 ## Diagrams, charts and formulas
 
@@ -80,8 +80,8 @@ Formulas also work inside a sentence, like $E = mc^2$.
 | :--- | :--- |
 | Add an image | Paste it, or drop it on the editor |
 | Filter notes | Write a tag anywhere, like #guide |
-| Go back to an older version | More, then Version history |
-| Block out noise | More, then Ambient sounds |
+| Go back to an older version | More, then Older versions |
+| Block out noise | More, then Focus timer and sounds |
 
 > [!TIP] Every action in one place
 > Press **Ctrl+K** and start typing. You do not have to remember where anything is.`,

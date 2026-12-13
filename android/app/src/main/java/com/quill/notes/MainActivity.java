@@ -1,16 +1,27 @@
 package com.quill.notes;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.widget.Toast;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -18,12 +29,17 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends BridgeActivity {
 
@@ -36,8 +52,43 @@ public class MainActivity extends BridgeActivity {
     /** Name of the JS callback the native download reports progress to. */
     private static final String UPDATE_PROGRESS_CALLBACK = "window.__quillUpdateProgress";
 
+    /** The theme that is chosen in Quill; null until the page has told. */
+    private Boolean isPageDark;
+
+    /** The text that is written once the user has chosen a place for the file. */
+    private String pendingFileContent;
+
+    private final ActivityResultLauncher<Intent> saveFileLauncher = registerForActivityResult(
+        new ActivityResultContracts.StartActivityForResult(),
+        result -> {
+            String content = pendingFileContent;
+            pendingFileContent = null;
+            Intent data = result.getData();
+            if (result.getResultCode() != RESULT_OK || data == null || data.getData() == null) return;
+            if (content == null) {
+                // Android closed the app while the file picker was open
+                showMessage("The file could not be saved. Please try again.");
+                return;
+            }
+            writeFile(data.getData(), content);
+        }
+    );
+
+    /**
+     * Gives the page its AndroidBridge. Capacitor loads plugins before it opens the
+     * page; an interface that is added later would not exist until the next load.
+     */
+    @CapacitorPlugin(name = "QuillBridge")
+    public static class BridgePlugin extends Plugin {
+        @Override
+        public void load() {
+            ((MainActivity) getActivity()).setupBridgeInterface(getBridge().getWebView());
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(BridgePlugin.class);
         super.onCreate(savedInstanceState);
         setupEdgeToEdge();
     }
@@ -49,6 +100,12 @@ public class MainActivity extends BridgeActivity {
             updateSystemBarsAppearance();
             applyCachedSafeArea();
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateSystemBarsAppearance();
     }
 
     private void setupEdgeToEdge() {
@@ -114,9 +171,6 @@ public class MainActivity extends BridgeActivity {
 
             return windowInsets;
         });
-
-        // Set up AndroidBridge for dynamic theme switching
-        setupBridgeInterface();
     }
 
     private void calculateInitialFallbackSafeArea() {
@@ -134,119 +188,204 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void setupBridgeInterface() {
-        decorViewPost(() -> {
-            if (getBridge() == null) return;
-            WebView webView = getBridge().getWebView();
-            if (webView == null) return;
+    private void setupBridgeInterface(WebView webView) {
+        webView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void setDarkMode(boolean isDark) {
+                runOnUiThread(() -> {
+                    isPageDark = isDark;
+                    updateSystemBarsAppearance();
+                });
+            }
 
-            webView.addJavascriptInterface(new Object() {
-                @JavascriptInterface
-                public void setDarkMode(boolean isDark) {
-                    runOnUiThread(() -> applyThemeAppearance(isDark));
+            @JavascriptInterface
+            public int getSafeAreaTop() {
+                return lastTopDp;
+            }
+
+            @JavascriptInterface
+            public int getSafeAreaBottom() {
+                return lastBottomDp;
+            }
+
+            /** Lets the user choose where to save a text file. */
+            @JavascriptInterface
+            public void saveFile(String fileName, String type, String content) {
+                runOnUiThread(() -> openSaveDialog(fileName, type, content));
+            }
+
+            /** Opens Android's print screen, which can also save a PDF. */
+            @JavascriptInterface
+            public void print(String title) {
+                runOnUiThread(() -> printPage(title));
+            }
+
+            /**
+             * Downloads the release APK in the background and hands it to the
+             * system package installer. Progress is reported back to the web
+             * layer through window.__quillUpdateProgress(percent, stage).
+             */
+            @JavascriptInterface
+            public void downloadAndInstall(final String url, final String fileName) {
+                if (url == null || url.isEmpty()) {
+                    reportUpdateProgress(0, "error:missing-url");
+                    return;
                 }
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        File dir = new File(getCacheDir(), "updates");
+                        if (!dir.exists() && !dir.mkdirs()) {
+                            reportUpdateProgress(0, "error:storage");
+                            return;
+                        }
+                        String safeName = (fileName == null || fileName.isEmpty())
+                                ? "quill-update.apk"
+                                : fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                        File out = new File(dir, safeName);
+                        HttpURLConnection conn = null;
+                        try {
+                            conn = (HttpURLConnection) new URL(url).openConnection();
+                            conn.setInstanceFollowRedirects(true);
+                            conn.setConnectTimeout(20000);
+                            conn.setReadTimeout(30000);
+                            conn.setRequestProperty("User-Agent", "Quill-Updater");
+                            conn.connect();
 
-                @JavascriptInterface
-                public int getSafeAreaTop() {
-                    return lastTopDp;
-                }
-
-                @JavascriptInterface
-                public int getSafeAreaBottom() {
-                    return lastBottomDp;
-                }
-
-                /**
-                 * Downloads the release APK in the background and hands it to the
-                 * system package installer. Progress is reported back to the web
-                 * layer through window.__quillUpdateProgress(percent, stage).
-                 */
-                @JavascriptInterface
-                public void downloadAndInstall(final String url, final String fileName) {
-                    if (url == null || url.isEmpty()) {
-                        reportUpdateProgress(0, "error:missing-url");
-                        return;
-                    }
-                    new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            File dir = new File(getCacheDir(), "updates");
-                            if (!dir.exists() && !dir.mkdirs()) {
-                                reportUpdateProgress(0, "error:storage");
+                            int code = conn.getResponseCode();
+                            if (code < 200 || code >= 300) {
+                                reportUpdateProgress(0, "error:http-" + code);
                                 return;
                             }
-                            String safeName = (fileName == null || fileName.isEmpty())
-                                    ? "quill-update.apk"
-                                    : fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
-                            File out = new File(dir, safeName);
-                            HttpURLConnection conn = null;
-                            try {
-                                conn = (HttpURLConnection) new URL(url).openConnection();
-                                conn.setInstanceFollowRedirects(true);
-                                conn.setConnectTimeout(20000);
-                                conn.setReadTimeout(30000);
-                                conn.setRequestProperty("User-Agent", "Quill-Updater");
-                                conn.connect();
 
-                                int code = conn.getResponseCode();
-                                if (code < 200 || code >= 300) {
-                                    reportUpdateProgress(0, "error:http-" + code);
-                                    return;
-                                }
+                            long total = conn.getContentLength();
+                            long done = 0;
+                            int lastPercent = -1;
 
-                                long total = conn.getContentLength();
-                                long done = 0;
-                                int lastPercent = -1;
-
-                                try (InputStream in = conn.getInputStream();
-                                     FileOutputStream fos = new FileOutputStream(out)) {
-                                    byte[] buffer = new byte[16384];
-                                    int read;
-                                    while ((read = in.read(buffer)) != -1) {
-                                        fos.write(buffer, 0, read);
-                                        done += read;
-                                        int percent = total > 0 ? (int) ((done * 100) / total) : -1;
-                                        if (percent != lastPercent) {
-                                            lastPercent = percent;
-                                            reportUpdateProgress(percent, "downloading");
-                                        }
+                            try (InputStream in = conn.getInputStream();
+                                 FileOutputStream fos = new FileOutputStream(out)) {
+                                byte[] buffer = new byte[16384];
+                                int read;
+                                while ((read = in.read(buffer)) != -1) {
+                                    fos.write(buffer, 0, read);
+                                    done += read;
+                                    int percent = total > 0 ? (int) ((done * 100) / total) : -1;
+                                    if (percent != lastPercent) {
+                                        lastPercent = percent;
+                                        reportUpdateProgress(percent, "downloading");
                                     }
-                                    fos.flush();
                                 }
-
-                                reportUpdateProgress(100, "ready");
-                                installApk(out.getAbsolutePath());
-                            } catch (Exception e) {
-                                reportUpdateProgress(0, "error:" + (e.getMessage() == null ? "failed" : e.getMessage()));
-                            } finally {
-                                if (conn != null) conn.disconnect();
+                                fos.flush();
                             }
-                        }
-                    }).start();
-                }
 
-                /** Opens the system installer for an already downloaded APK. */
-                @JavascriptInterface
-                public void installApk(final String path) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            installApkInternal(path);
+                            reportUpdateProgress(100, "ready");
+                            installApk(out.getAbsolutePath());
+                        } catch (Exception e) {
+                            reportUpdateProgress(0, "error:" + (e.getMessage() == null ? "failed" : e.getMessage()));
+                        } finally {
+                            if (conn != null) conn.disconnect();
                         }
-                    });
-                }
-            }, "AndroidBridge");
+                    }
+                }).start();
+            }
 
-            applyCachedSafeArea();
-        });
+            /** Opens the system installer for an already downloaded APK. */
+            @JavascriptInterface
+            public void installApk(final String path) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        installApkInternal(path);
+                    }
+                });
+            }
+        }, "AndroidBridge");
+
+        applyCachedSafeArea();
     }
 
-    private void decorViewPost(Runnable runnable) {
-        Window window = getWindow();
-        if (window != null && window.getDecorView() != null) {
-            window.getDecorView().post(runnable);
+    private void openSaveDialog(String fileName, String type, String content) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(type);
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        pendingFileContent = content;
+        try {
+            saveFileLauncher.launch(intent);
+        } catch (ActivityNotFoundException e) {
+            pendingFileContent = null;
+            showMessage("There is no app on this device to save files with.");
         }
     }
+
+    private void writeFile(Uri uri, String content) {
+        new Thread(() -> {
+            // "wt" also clears what was in a file that is being replaced
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("No access to the chosen file");
+                out.write(content.getBytes(StandardCharsets.UTF_8));
+                showMessage("File saved");
+            } catch (IOException | SecurityException e) {
+                showMessage("The file could not be saved.");
+            }
+        }).start();
+    }
+
+    private void printPage(String title) {
+        if (getBridge() == null) return;
+        WebView webView = getBridge().getWebView();
+        PrintManager printManager = (PrintManager) getSystemService(PRINT_SERVICE);
+        if (webView == null || printManager == null) {
+            showMessage("Printing is not available on this device.");
+            return;
+        }
+        String name = title == null || title.isEmpty() ? "Quill" : title;
+        PrintDocumentAdapter page = webView.createPrintDocumentAdapter(name);
+        // The background of the WebView also fills the margins of the paper
+        webView.setBackgroundColor(Color.WHITE);
+        // The page keeps its printed form until the print screen is gone
+        PrintDocumentAdapter adapter = new PrintDocumentAdapter() {
+            @Override
+            public void onStart() {
+                page.onStart();
+            }
+
+            @Override
+            public void onLayout(
+                PrintAttributes oldAttributes,
+                PrintAttributes newAttributes,
+                CancellationSignal cancellationSignal,
+                LayoutResultCallback callback,
+                Bundle extras
+            ) {
+                page.onLayout(oldAttributes, newAttributes, cancellationSignal, callback, extras);
+            }
+
+            @Override
+            public void onWrite(
+                PageRange[] pages,
+                ParcelFileDescriptor destination,
+                CancellationSignal cancellationSignal,
+                WriteResultCallback callback
+            ) {
+                page.onWrite(pages, destination, cancellationSignal, callback);
+            }
+
+            @Override
+            public void onFinish() {
+                page.onFinish();
+                String background = getBridge().getConfig().getBackgroundColor();
+                if (background != null) webView.setBackgroundColor(Color.parseColor(background));
+                webView.evaluateJavascript("window.dispatchEvent(new Event('afterprint'))", null);
+            }
+        };
+        printManager.print(name, adapter, new PrintAttributes.Builder().build());
+    }
+
+    private void showMessage(String message) {
+        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
+    }
+
 
     /**
      * Launches the Android package installer for a downloaded APK. When the
@@ -310,9 +449,9 @@ public class MainActivity extends BridgeActivity {
 
     private void updateSystemBarsAppearance() {
         int nightModeFlags = getResources().getConfiguration().uiMode &
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-        boolean isDarkMode = nightModeFlags == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        applyThemeAppearance(isDarkMode);
+            Configuration.UI_MODE_NIGHT_MASK;
+        boolean isDarkMode = nightModeFlags == Configuration.UI_MODE_NIGHT_YES;
+        applyThemeAppearance(isPageDark != null ? isPageDark : isDarkMode);
     }
 
     private void applyThemeAppearance(boolean isDarkMode) {

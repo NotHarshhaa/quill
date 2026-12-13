@@ -133,6 +133,10 @@ describe("writing tools", () => {
   it("does not invent tasks or summaries", () => {
     expect(heuristicExtractActions("Nice weather.\n- [ ] Buy milk")).toBe("");
     expect(heuristicExtractActions("Send `report.pdf` to Sam")).toBe("- [ ] Send `report.pdf` to Sam");
+    expect(
+      heuristicExtractActions("We need to call the supplier. It rained. Remember to pay the bill.")
+    ).toBe("- [ ] Call the supplier\n- [ ] Pay the bill");
+    expect(heuristicExtractActions("We have to be honest. Do we need to leave?")).toBe("");
     expect(heuristicSummarize("# Title only")).toBe("");
   });
 

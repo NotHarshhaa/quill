@@ -191,6 +191,7 @@ export default function QuillPage() {
   const openNote = useCallback(
     (id: string) => {
       selectNote(id);
+      setCaret({ line: 1, column: 1 });
       setPhoneScreen("note");
       setSheet(null);
     },
@@ -204,6 +205,8 @@ export default function QuillPage() {
       setPhoneScreen("note");
       setSheet(null);
       setViewMode((mode) => (mode === "preview" ? "editor" : mode));
+      setCaret({ line: 1, column: 1 });
+      afterPaint(() => emitEditorCommand("focus"));
     },
     [createNote]
   );

@@ -65,12 +65,12 @@ function OutlineBody({ content, backlinks, onJump, onOpenNote, onOpenHistory }: 
 export function OutlinePanel({ onClose, ...props }: OutlineProps & { onClose: () => void }) {
   return (
     <aside aria-label="Outline" className="flex w-72 shrink-0 flex-col">
-      <div className="flex h-14 shrink-0 items-center gap-2 pl-4">
+      <div className="flex h-14 shrink-0 items-center gap-2 pr-2 pl-4">
         <ListTree className="size-5 text-primary" />
         <h2 className="flex-1 font-medium">Outline</h2>
         <IconButton icon={X} label="Hide outline" onClick={onClose} />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+      <div className="min-h-0 flex-1 overflow-y-auto pr-4 pb-4">
         <OutlineBody {...props} />
       </div>
     </aside>

@@ -180,6 +180,10 @@ export function MarkdownEditor({
     if (!textareaRef.current) return;
     const state = readState();
     switch (command) {
+      case "focus":
+        textareaRef.current.focus({ preventScroll: true });
+        textareaRef.current.setSelectionRange(state.text.length, state.text.length);
+        return;
       case "undo":
       case "redo": {
         const next = command === "undo" ? getHistory().undo() : getHistory().redo();
@@ -315,21 +319,22 @@ export function MarkdownEditor({
     onChange(state.text);
     publishUndoState();
     updateSlashMenu(state);
+    reportCaret(state);
     reveal(state.end, isTypewriter);
   };
 
+  const reportCaret = ({ text, end }: TextState) => {
+    const before = text.slice(0, end);
+    onCaretChange?.({ line: before.split("\n").length, column: end - before.lastIndexOf("\n") });
+  };
+
   const handleSelect = () => {
-    const { text, start, end } = readState();
+    const state = readState();
+    const { text, start, end } = state;
     const history = getHistory();
     if (history.text === text) history.select(start, end);
     if (slashMenu && (start !== end || start <= slashMenu.start)) setSlashMenu(null);
-    if (onCaretChange) {
-      const before = text.slice(0, end);
-      onCaretChange({
-        line: before.split("\n").length,
-        column: end - before.lastIndexOf("\n"),
-      });
-    }
+    reportCaret(state);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

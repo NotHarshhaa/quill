@@ -1,7 +1,7 @@
 {
-  "name": "Quill — Offline Notes",
+  "name": "Quill",
   "short_name": "Quill",
-  "description": "Write Markdown notes with a live page next to them. Works offline, and your notes stay on your device.",
+  "description": "Write Markdown notes with a live page next to them. Your notes stay on your device.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#e8f1f2",

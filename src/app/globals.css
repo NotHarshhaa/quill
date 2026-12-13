@@ -338,6 +338,8 @@
     height: auto !important;
     overflow: visible !important;
     background: #fff !important;
+    /* Otherwise the dark theme also colours the page margins */
+    color-scheme: light !important;
   }
 
   body > :not(.print-page) {
@@ -360,7 +362,7 @@
     break-after: avoid;
   }
 
-  .print-page button:not([data-slot="wiki-link"]) {
+  .print-page :is(button:not([data-slot="wiki-link"]), figcaption [role="group"]) {
     display: none;
   }
 }

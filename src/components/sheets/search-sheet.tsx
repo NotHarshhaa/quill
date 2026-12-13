@@ -64,24 +64,28 @@ export function SearchSheet({
     const foundActions = text
       ? best(enabled, (a) => score(text, a.label, `${a.group} ${a.keywords ?? ""}`))
       : enabled.filter((a) => !a.searchOnly);
-    const list: Result[] = [
-      ...foundNotes.slice(0, text ? MAX_NOTES : 5).map((note) => ({
-        id: note.id,
-        group: text ? "Notes" : "Recent notes",
-        icon: FileText,
-        label: note.title || "Untitled",
-        hint: formatDate(note.updatedAt),
-        run: () => onOpenNote(note.id),
-      })),
-      ...foundActions.map(({ id, icon, label, shortcut, run }) => ({
-        id,
-        group: "Actions",
-        icon,
-        label,
-        hint: shortcut,
-        run,
-      })),
-    ];
+    const noteResults: Result[] = foundNotes.slice(0, text ? MAX_NOTES : 5).map((note) => ({
+      id: note.id,
+      group: text ? "Notes" : "Recent notes",
+      icon: FileText,
+      label: note.title || "Untitled",
+      hint: formatDate(note.updatedAt),
+      run: () => onOpenNote(note.id),
+    }));
+    const actionResults: Result[] = foundActions.map(({ id, icon, label, shortcut, run }) => ({
+      id,
+      group: "Actions",
+      icon,
+      label,
+      hint: shortcut,
+      run,
+    }));
+    // A word in an action's name beats the same word somewhere in a note
+    const actionsFirst =
+      !!text &&
+      !!foundActions[0] &&
+      score(text, foundActions[0].label, "") > score(text, foundNotes[0]?.title ?? "", "");
+    const list = actionsFirst ? [...actionResults, ...noteResults] : [...noteResults, ...actionResults];
     if (text && !notes.some((note) => note.title.toLowerCase() === text)) {
       const title = query.trim();
       list.push({
@@ -123,7 +127,7 @@ export function SearchSheet({
       title="Search"
       desktop="dialog"
       size="md"
-      bodyClassName="flex h-[60dvh] flex-col overflow-hidden"
+      bodyClassName="flex h-[60dvh] flex-col overflow-hidden pt-1"
     >
       <div className="flex h-12 shrink-0 items-center gap-3 rounded-full bg-muted px-4 focus-within:outline-2 focus-within:outline-primary">
         <Search className="size-5 shrink-0 text-muted-foreground" />
