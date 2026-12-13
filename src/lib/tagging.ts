@@ -1,66 +1,45 @@
-/**
- * Tag rewriting helpers. Tags live inside the note body (`#tag`), so
- * renaming or merging one has to touch the markdown itself — the cached
- * `note.tags` array is only a mirror of what the body contains.
- */
+import { matchOutsideCode, replaceOutsideCode } from "@/lib/markdown/code";
+
+/** Tags live in the note body as `#tag`; `note.tags` only mirrors them. */
+const TAG_CHARS = "\\p{L}\\p{N}_-";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * Replace every `#from` occurrence with `#to`.
- * `to` may be empty, which removes the tag from the body.
- */
-export function replaceTagInContent(
-  content: string,
-  from: string,
-  to: string
-): string {
-  if (!content || !from) return content;
-  const pattern = new RegExp(
-    `(^|[\\s(])#${escapeRegExp(from)}(?![\\w-])`,
-    "g"
-  );
-  return content.replace(pattern, (_match, prefix: string) =>
-    to ? `${prefix}#${to}` : prefix
-  );
+/** Every tag used in a note, lower case and without duplicates. */
+export function extractTags(content?: string | null): string[] {
+  if (!content) return [];
+  const matches = matchOutsideCode(content, new RegExp(`(?:^|[\\s(])#([${TAG_CHARS}]+)`, "gu"));
+  return Array.from(new Set(matches.map((match) => match[1].toLowerCase())));
+}
+
+/** Tidy what someone typed as a tag name: `#My Tag` becomes `my-tag`. */
+export function normalizeTag(value: string): string {
+  return value
+    .trim()
+    .replace(/^#+/, "")
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(new RegExp(`[^${TAG_CHARS}]`, "gu"), "");
 }
 
 /**
- * Collapse hashtags that sit next to each other (`#creative #creative` →
- * `#creative`). Replacing one tag with another can produce such a pair when
- * the target tag was already present; far-apart mentions in prose are left
- * untouched.
+ * Replace a tag throughout a note. When the new tag already stood next to the
+ * old one, the repeated pair is joined into one.
  */
-export function dedupeAdjacentTags(content: string): string {
-  if (!content) return content;
-  return content.replace(/(#[\w-]+)(\s+\1)+/g, "$1");
-}
-
-/** Mirror of {@link replaceTagInContent} for the cached tag list. */
-export function renameTagInList(
-  tags: string[] | undefined,
-  from: string,
-  to: string
-): string[] {
-  const list = Array.isArray(tags) ? tags : [];
-  const next = list.map((t) => (t.toLowerCase() === from.toLowerCase() ? to : t));
-  return Array.from(new Set(next.filter(Boolean)));
-}
-
-/** Merge `from` into `into`: `from` disappears, `into` keeps both sets. */
-export function mergeTagInList(
-  tags: string[] | undefined,
-  from: string,
-  into: string
-): string[] {
-  const list = Array.isArray(tags) ? tags : [];
-  const next = list
-    .filter((t) => t.toLowerCase() !== from.toLowerCase())
-    .map((t) => (t.toLowerCase() === into.toLowerCase() ? into : t));
-  if (!next.some((t) => t.toLowerCase() === into.toLowerCase())) {
-    next.push(into);
-  }
-  return Array.from(new Set(next.filter(Boolean)));
+export function renameTag(content: string, from: string, to: string): string {
+  const end = `(?![${TAG_CHARS}])`;
+  const renamed = replaceOutsideCode(
+    content,
+    new RegExp(`(^|[\\s(])#${escapeRegExp(from)}${end}`, "giu"),
+    (_match, before) => `${before}#${to}`
+  );
+  if (renamed === content) return content;
+  const tag = `#${escapeRegExp(to)}`;
+  return replaceOutsideCode(
+    renamed,
+    new RegExp(`${tag}(?:[ \\t]+${tag})+${end}`, "giu"),
+    () => `#${to}`
+  );
 }

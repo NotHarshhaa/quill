@@ -7,14 +7,10 @@ interface OverlayEntry {
   close: () => void;
 }
 
-/**
- * LIFO registry of the overlays that are currently open (bottom sheets, side
- * drawers, …). The Android hardware back button drains this before it falls
- * back to shell navigation, so the newest layer always closes first.
- */
+/** The windows that are open now, newest last. The Android back button closes them in order. */
 const stack: OverlayEntry[] = [];
 
-/** Close the top-most registered overlay. Returns false when the stack is empty. */
+/** Close the newest window. Returns false when none is open. */
 export function closeTopOverlay(): boolean {
   const top = stack[stack.length - 1];
   if (!top) return false;
@@ -23,9 +19,8 @@ export function closeTopOverlay(): boolean {
   return true;
 }
 
-/** Number of overlays currently registered (useful for diagnostics/tests). */
-export function overlayDepth(): number {
-  return stack.length;
+export function isOverlayOpen(): boolean {
+  return stack.length > 0;
 }
 
 /**
@@ -35,7 +30,9 @@ export function overlayDepth(): number {
  */
 export function useOverlayLayer(open: boolean, close: () => void): void {
   const closeRef = useRef(close);
-  closeRef.current = close;
+  useEffect(() => {
+    closeRef.current = close;
+  });
 
   useEffect(() => {
     if (!open) return;

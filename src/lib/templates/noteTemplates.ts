@@ -1,126 +1,135 @@
+import { CalendarCheck, ClipboardList, Rocket, Sun, type LucideIcon } from "lucide-react";
+
 export interface NoteTemplate {
   id: string;
   title: string;
   description: string;
-  iconName: string;
-  defaultTitle: string;
+  icon: LucideIcon;
   tags: string[];
-  content: string;
+  /** Built when it is used, so the dates in it are right. */
+  build: () => { title: string; content: string };
+}
+
+function today(options: Intl.DateTimeFormatOptions): string {
+  return new Date().toLocaleDateString(undefined, options);
 }
 
 export const NOTE_TEMPLATES: NoteTemplate[] = [
   {
     id: "meeting",
-    title: "Meeting Notes",
-    description: "Structure attendees, agenda, key decisions, and action checklists.",
-    iconName: "Users",
-    defaultTitle: "Meeting: [Topic]",
-    tags: ["meeting", "work"],
-    content: `# Meeting: [Topic]
+    title: "Meeting notes",
+    description: "Who was there, what was decided and what happens next.",
+    icon: ClipboardList,
+    tags: ["meeting"],
+    build: () => ({
+      title: "Meeting notes",
+      content: `# Meeting notes
 
-**Date:** ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}  
-**Participants:** @Name, @Name  
+**Date:** ${today({ day: "numeric", month: "long", year: "numeric" })}
+
+**People:**
 
 ## Agenda
-1. Review sprint goals
-2. Architecture discussion
-3. Open blockers
 
-## Key Decisions
-> [!NOTE] Decisions Record
-> Summarize agreed outcomes and architectural choices here.
+1. 
 
-- Decision 1: 
-- Decision 2: 
-
-## Action Items
-- [ ] Draft pull request specification
-- [ ] Share meeting recap with engineering
-- [ ] Follow up on dependency bump
-
-#meeting #work`,
-  },
-  {
-    id: "journal",
-    title: "Daily Journal",
-    description: "Start the day with morning intentions and wrap up with reflection & gratitude.",
-    iconName: "Sun",
-    defaultTitle: `Daily Journal — ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`,
-    tags: ["journal", "reflection"],
-    content: `# Daily Journal — ${new Date().toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}
-
-> [!TIP] Today's Anchor Thought
-> "Clarity comes from engagement, not thought."
-
-## Morning Intentions
-- **Top Priority:** Complete core implementation
-- **Energy Level:** High
-- **Focus Block:** 9:00 AM – 11:30 AM
-
-## Thoughts & Logs
-Notes and stream of consciousness throughout the day:
+## Decisions
 
 - 
 
-## Evening Gratitude
-1. 
-2. 
-3. 
+## Next steps
 
-#journal #reflection`,
+- [ ] 
+
+#meeting
+`,
+    }),
+  },
+  {
+    id: "journal",
+    title: "Daily journal",
+    description: "Plan the morning, then look back in the evening.",
+    icon: Sun,
+    tags: ["journal"],
+    build: () => {
+      const title = `Journal, ${today({ day: "numeric", month: "long", year: "numeric" })}`;
+      return {
+        title,
+        content: `# ${title}
+
+## Today
+
+- [ ] Most important:
+- [ ] 
+
+## Notes
+
+## Looking back
+
+- What went well:
+- What I learned:
+
+#journal
+`,
+      };
+    },
   },
   {
     id: "project",
-    title: "Project Blueprint",
-    description: "Comprehensive spec outlining goals, technical architecture, and milestones.",
-    iconName: "Compass",
-    defaultTitle: "Project Blueprint: [Name]",
-    tags: ["project", "spec"],
-    content: `# Project Blueprint: [Name]
+    title: "Project plan",
+    description: "The goal, the main choices and the steps to get there.",
+    icon: Rocket,
+    tags: ["project"],
+    build: () => ({
+      title: "Project plan",
+      content: `# Project plan
 
-## 1. Executive Summary
-High-level overview of the project, user persona, and value proposition.
+## Goal
 
-## 2. Technical Architecture
-| Layer | Technology | Rationale |
+## Choices
+
+| Part | Choice | Why |
 | :--- | :--- | :--- |
-| Framework | Next.js App Router | Fast SSR & Turbopack |
-| Storage | IndexedDB / LocalStorage | Offline-first privacy |
-| UI Tokens | Tailwind CSS & Corners | Blueprint paper aesthetic |
+|  |  |  |
 
-## 3. Milestones & Checklist
-- [ ] Phase 1: Prototype core engine
-- [ ] Phase 2: Design system tokens & typography
-- [ ] Phase 3: Offline persistence & sync
-- [ ] Phase 4: Production release
+## Steps
 
-#project #spec`,
+- [ ] 
+
+## Open questions
+
+- 
+
+#project
+`,
+    }),
   },
   {
     id: "weekly",
-    title: "Weekly Review",
-    description: "Weekly cadence for celebrating wins, auditing blockers, and setting targets.",
-    iconName: "Calendar",
-    defaultTitle: "Weekly Review: Week [X]",
-    tags: ["review", "productivity"],
-    content: `# Weekly Review: Week [X]
+    title: "Weekly review",
+    description: "What went well, what got in the way and what comes next.",
+    icon: CalendarCheck,
+    tags: ["review"],
+    build: () => ({
+      title: `Weekly review, ${today({ day: "numeric", month: "long" })}`,
+      content: `# Weekly review, ${today({ day: "numeric", month: "long" })}
 
-## 🏆 Key Wins & Milestones
-- Delivered v1 feature set
-- Reduced build latency by 40%
+## Went well
 
-## 🚧 Challenges & Learnings
-> [!WARNING] Bottleneck Audit
-> Review recurring obstacles and root causes.
+- 
 
-- What slowed us down this week?
-- What process can be simplified?
+## Got in the way
 
-## 🎯 Next Week's Critical Three
+- 
+
+## Next week
+
 1. 
 2. 
 3. 
 
-#review #productivity`,
+#review
+`,
+    }),
   },
 ];

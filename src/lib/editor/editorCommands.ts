@@ -1,11 +1,8 @@
 "use client";
 
 /**
- * Tiny decoupling bridge so app-level surfaces (top bar, More menu, mobile
- * tab bar / keyboard accessory bar, Command Palette) can trigger commands that
- * live inside the MarkdownEditor without hoisting the editor's internal state
- * (textarea ref, undo stack, typewriter flag) — and so those surfaces can
- * *read* a small snapshot of that state.
+ * Lets the menus and bars around the editor run its commands and show its state,
+ * without moving that state out of the editor.
  */
 export type EditorCommand =
   | "find"
@@ -39,15 +36,12 @@ export function subscribeEditorCommands(
 }
 
 export interface EditorState {
-  /** True while a MarkdownEditor is mounted somewhere in the tree. */
-  mounted: boolean;
   canUndo: boolean;
   canRedo: boolean;
   typewriter: boolean;
 }
 
 const EMPTY_EDITOR_STATE: EditorState = {
-  mounted: false,
   canUndo: false,
   canRedo: false,
   typewriter: false,
@@ -59,7 +53,6 @@ export function getEditorState(): EditorState {
   return currentEditorState;
 }
 
-/** Publish a partial update to the shared editor state snapshot. */
 export function setEditorState(patch: Partial<EditorState>): void {
   currentEditorState = { ...currentEditorState, ...patch };
   if (typeof window === "undefined") return;

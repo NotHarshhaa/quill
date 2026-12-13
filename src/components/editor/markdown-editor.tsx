@@ -1,726 +1,540 @@
 "use client";
 
-import React, { useRef, useState, useEffect } from "react";
-import { Corners } from "@/components/frame";
-import { cn } from "@/lib/utils";
-import { SlashCommandMenu, SlashCommand } from "./slash-command-menu";
-import { FindReplaceBar } from "./find-replace-bar";
-import { EditorToolbar } from "./editor-toolbar";
-import { subscribeEditorCommands, setEditorState } from "@/lib/editor/editorCommands";
-import { mediaRepository } from "@/lib/storage/mediaRepository";
-import { useKeyboardInset } from "@/hooks/useKeyboardInset";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { EditorToolbar } from "./editor-toolbar";
+import { FindReplaceBar, FindState } from "./find-replace-bar";
+import { SlashCommandMenu } from "./slash-command-menu";
+import { EditorCommand, setEditorState, subscribeEditorCommands } from "@/lib/editor/editorCommands";
+import {
+  continueList,
+  findMatches,
+  indent,
+  insertAround,
+  outdent,
+  replaceMatches,
+  replaceRange,
+  TextMatch,
+  TextState,
+  toggleLinePrefix,
+  toggleMark,
+} from "@/lib/editor/edits";
+import { EditHistory } from "@/lib/editor/history";
+import { filterInsertCommands, InsertCommand, insertLink } from "@/lib/editor/slashCommands";
+import { mediaRepository } from "@/lib/storage/mediaRepository";
+import { cn } from "@/lib/utils";
+
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+const MENU_WIDTH = 288;
+const MENU_HEIGHT = 264;
+const PAIRS: Record<string, string> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  '"': '"',
+  "'": "'",
+  "`": "`",
+  "*": "*",
+  "~": "~",
+};
+const SHORTCUTS: Record<string, EditorCommand> = { z: "undo", y: "redo", b: "bold", i: "italic" };
+
+// Both layers need exactly the same text layout
+const TEXT_CLASS =
+  "col-start-1 row-start-1 block min-h-full w-full whitespace-pre-wrap [overflow-wrap:anywhere] [tab-size:4] px-4 pt-2 pb-16 font-mono text-base leading-7 sm:px-6 sm:text-[15px]";
+
+interface SlashMenu {
+  /** Where the "/" is. */
+  start: number;
+  query: string;
+  position: { left: number; top?: number; bottom?: number };
+}
 
 interface MarkdownEditorProps {
+  noteId: string;
   content: string;
   onChange: (value: string) => void;
-  borderRight?: boolean;
-  scrollRef?: React.Ref<HTMLDivElement>;
-  onScrollContainer?: (scrollTop: number, scrollRatio: number) => void;
-  onCursorChange?: (pos: { line: number; col: number }) => void;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  onScroll?: () => void;
+  onCaretChange?: (position: { line: number; column: number }) => void;
+  hideToolbar?: boolean;
 }
 
 export function MarkdownEditor({
+  noteId,
   content,
   onChange,
-  borderRight = true,
   scrollRef,
-  onScrollContainer,
-  onCursorChange,
+  onScroll,
+  onCaretChange,
+  hideToolbar = false,
 }: MarkdownEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
+  const [undoState, setUndoState] = useState({ canUndo: false, canRedo: false });
   const [isTypewriter, setIsTypewriter] = useState(false);
-  const [isFindOpen, setIsFindOpen] = useState(false);
-  const keyboardInset = useKeyboardInset();
-  const keyboardVisible = keyboardInset > 0;
+  const [find, setFind] = useState<FindState | null>(null);
+  const [slashMenu, setSlashMenu] = useState<SlashMenu | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  /** The "/" whose menu was closed with Esc; it stays closed. */
+  const dismissedSlashRef = useRef(-1);
 
-  // Slash Command State
-  const [slashMenu, setSlashMenu] = useState<{
-    isOpen: boolean;
-    query: string;
-    slashIndex: number;
-    position: { top: number; left: number };
-  }>({
-    isOpen: false,
-    query: "",
-    slashIndex: -1,
-    position: { top: 60, left: 24 },
-  });
-
-  // Undo / Redo History Stack
-  const historyRef = useRef<string[]>([content]);
-  const historyIndexRef = useRef<number>(0);
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
-  const isInternalChangeRef = useRef(false);
-  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
-
-  // Sync history if note was switched externally
-  useEffect(() => {
-    if (!isInternalChangeRef.current) {
-      // Drop any pending history push from the previous note so it can't
-      // contaminate the new note's undo stack
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      historyRef.current = [content];
-      historyIndexRef.current = 0;
-      setCanUndo(false);
-      setCanRedo(false);
+  // Every note keeps its own undo steps for as long as the app is open
+  const historiesRef = useRef(new Map<string, EditHistory>());
+  const getHistory = useCallback(() => {
+    let history = historiesRef.current.get(noteId);
+    if (!history) {
+      history = new EditHistory({ text: content, start: content.length, end: content.length });
+      historiesRef.current.set(noteId, history);
     }
-    isInternalChangeRef.current = false;
-  }, [content]);
+    return history;
+  }, [noteId, content]);
 
-  // Cleanup debounce timer on unmount
+  const publishUndoState = useCallback(() => {
+    const { canUndo, canRedo } = getHistory();
+    setUndoState((current) =>
+      current.canUndo === canUndo && current.canRedo === canRedo ? current : { canUndo, canRedo }
+    );
+  }, [getHistory]);
+
+  // The text also changes from outside: a ticked task, a writing tool, an older
+  // version. That is an undo step like any other.
   useEffect(() => {
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
+    const history = getHistory();
+    if (history.text !== content) {
+      const caret = Math.min(textareaRef.current?.selectionStart ?? 0, content.length);
+      history.record({ text: content, start: caret, end: caret });
+    }
+    publishUndoState();
+  }, [content, getHistory, publishUndoState]);
+
+  useEffect(() => setSlashMenu(null), [noteId]);
+
+  useEffect(() => {
+    setEditorState({ ...undoState, typewriter: isTypewriter });
+  }, [undoState, isTypewriter]);
+
+  const readState = (): TextState => {
+    const { value, selectionStart, selectionEnd } = textareaRef.current!;
+    return { text: value, start: selectionStart, end: selectionEnd };
+  };
+
+  /** Where a position of the text is on the screen. The textarea itself cannot tell. */
+  const measure = (index: number): DOMRect | null => {
+    if (!mirrorRef.current) return null;
+    const walker = document.createTreeWalker(mirrorRef.current, NodeFilter.SHOW_TEXT);
+    let rest = index;
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (rest < node.length) {
+        const range = document.createRange();
+        range.setStart(node, rest);
+        range.setEnd(node, rest + 1);
+        return range.getClientRects()[0] ?? range.getBoundingClientRect();
       }
-    };
-  }, []);
+      rest -= node.length;
+    }
+    return null;
+  };
 
-  // Let app-level surfaces (top bar / More menu / Command Palette) trigger
-  // editor commands without hoisting this component's internal state.
-  const handlersRef = useRef<{
-    undo: () => void;
-    redo: () => void;
-    openFind: () => void;
-    toggleTypewriter: () => void;
-    insert: (before: string, after?: string, placeholder?: string) => void;
-  }>({
-    undo: () => {},
-    redo: () => {},
-    openFind: () => {},
-    toggleTypewriter: () => {},
-    insert: () => {},
-  });
-
-  useEffect(() => {
-    return subscribeEditorCommands((command) => {
-      if (command === "find") handlersRef.current.openFind();
-      else if (command === "typewriter") handlersRef.current.toggleTypewriter();
-      else if (command === "undo") handlersRef.current.undo();
-      else if (command === "redo") handlersRef.current.redo();
-      else if (command === "bold") handlersRef.current.insert("**", "**", "bold text");
-      else if (command === "italic") handlersRef.current.insert("*", "*", "italic text");
-      else if (command === "bullet") handlersRef.current.insert("- ", "", "item");
-      else if (command === "checklist") handlersRef.current.insert("- [ ] ", "", "task");
-      else if (command === "link") handlersRef.current.insert("[", "](url)", "text");
+  /** Scroll so that a position is in view, or in the middle. */
+  const reveal = (index: number, center: boolean) => {
+    // The second layer has the new text after the next render
+    requestAnimationFrame(() => {
+      const container = scrollRef.current;
+      const rect = measure(index);
+      if (!container || !rect) return;
+      const box = container.getBoundingClientRect();
+      const margin = 48;
+      if (center) {
+        container.scrollTop += rect.top - box.top - box.height / 2;
+      } else if (rect.top < box.top + margin) {
+        container.scrollTop += rect.top - box.top - margin;
+      } else if (rect.bottom > box.bottom - margin) {
+        container.scrollTop += rect.bottom - box.bottom + margin;
+      }
     });
-  }, []);
-
-  // Publish a small state snapshot so the app top bar can drive mobile undo/redo
-  useEffect(() => {
-    setEditorState({ mounted: true });
-    return () =>
-      setEditorState({
-        mounted: false,
-        canUndo: false,
-        canRedo: false,
-        typewriter: false,
-      });
-  }, []);
-
-  useEffect(() => {
-    setEditorState({ canUndo, canRedo, typewriter: isTypewriter });
-  }, [canUndo, canRedo, isTypewriter]);
-
-  // Push new state to history
-  const pushHistory = (newVal: string, immediate = false) => {
-    isInternalChangeRef.current = true;
-    onChange(newVal);
-
-    const updateStack = () => {
-      const history = historyRef.current.slice(0, historyIndexRef.current + 1);
-      if (history[history.length - 1] !== newVal) {
-        history.push(newVal);
-        if (history.length > 50) history.shift();
-        historyRef.current = history;
-        historyIndexRef.current = history.length - 1;
-        setCanUndo(historyIndexRef.current > 0);
-        setCanRedo(false);
-      }
-    };
-
-    if (immediate) {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-      updateStack();
-    } else {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = setTimeout(updateStack, 450);
-    }
   };
 
-  const handleUndo = () => {
-    if (historyIndexRef.current > 0) {
-      const newIdx = historyIndexRef.current - 1;
-      historyIndexRef.current = newIdx;
-      const prevVal = historyRef.current[newIdx];
-      isInternalChangeRef.current = true;
-      onChange(prevVal);
-      setCanUndo(newIdx > 0);
-      setCanRedo(true);
-      setTimeout(() => {
-        textareaRef.current?.focus();
-        handleCursorScroll();
-        reportCursorPos();
-      }, 0);
-    }
-  };
-
-  const handleRedo = () => {
-    if (historyIndexRef.current < historyRef.current.length - 1) {
-      const newIdx = historyIndexRef.current + 1;
-      historyIndexRef.current = newIdx;
-      const nextVal = historyRef.current[newIdx];
-      isInternalChangeRef.current = true;
-      onChange(nextVal);
-      setCanUndo(true);
-      setCanRedo(newIdx < historyRef.current.length - 1);
-      setTimeout(() => {
-        textareaRef.current?.focus();
-        handleCursorScroll();
-        reportCursorPos();
-      }, 0);
-    }
-  };
-
-  const insertSnippet = (before: string, after: string = "", placeholder: string = "") => {
+  /** Show a changed text in the editor and pass it on. */
+  const show = (next: TextState, { focus = true } = {}) => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-
-    // Read the live DOM value: `content` can be stale in async flows
-    const liveContent = textarea.value;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const selectedText = liveContent.substring(start, end) || placeholder;
-
-    const newContent =
-      liveContent.substring(0, start) +
-      before +
-      selectedText +
-      after +
-      liveContent.substring(end);
-
-    pushHistory(newContent, true);
-
-    setTimeout(() => {
-      textarea.focus();
-      textarea.setSelectionRange(
-        start + before.length,
-        start + before.length + selectedText.length
-      );
-      handleCursorScroll();
-      reportCursorPos();
-    }, 0);
+    setSlashMenu(null);
+    textarea.value = next.text;
+    if (focus) textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(next.start, next.end);
+    onChange(next.text);
+    publishUndoState();
+    reveal(next.end, isTypewriter);
   };
 
-  // Keep the bridge callbacks pointing at the latest closures
-  handlersRef.current = {
-    undo: handleUndo,
-    redo: handleRedo,
-    openFind: () => setIsFindOpen(true),
-    toggleTypewriter: () => setIsTypewriter((prev) => !prev),
-    insert: (before, after, placeholder) => insertSnippet(before, after, placeholder),
+  const apply = (next: TextState, options?: { focus?: boolean }) => {
+    getHistory().record(next);
+    show(next, options);
   };
 
-  const handleCursorScroll = () => {
-    if (!isTypewriter || !textareaRef.current || !scrollContainerRef.current) return;
-    const textarea = textareaRef.current;
-    const container = scrollContainerRef.current;
-    const textBeforeCursor = textarea.value.substring(0, textarea.selectionStart);
-    const lineCount = textBeforeCursor.split("\n").length;
-    const approxLineHeight = 24;
-    const targetScroll = lineCount * approxLineHeight - container.clientHeight / 2;
-    container.scrollTo({
-      top: Math.max(0, targetScroll),
-      behavior: "smooth",
-    });
+  const runCommand = (command: EditorCommand) => {
+    if (!textareaRef.current) return;
+    const state = readState();
+    switch (command) {
+      case "undo":
+      case "redo": {
+        const next = command === "undo" ? getHistory().undo() : getHistory().redo();
+        if (next) show(next);
+        return;
+      }
+      case "find": {
+        const selected = state.text.slice(state.start, state.end);
+        setFind((current) => ({
+          caseSensitive: current?.caseSensitive ?? false,
+          wholeWord: current?.wholeWord ?? false,
+          query: selected && !selected.includes("\n") ? selected : (current?.query ?? ""),
+          index: 0,
+          request: (current?.request ?? 0) + 1,
+        }));
+        return;
+      }
+      case "typewriter":
+        setIsTypewriter(!isTypewriter);
+        if (!isTypewriter) reveal(state.end, true);
+        return;
+      case "bold":
+        return apply(toggleMark(state, "**", "bold text"));
+      case "italic":
+        return apply(toggleMark(state, "*", "italic text"));
+      case "bullet":
+        return apply(toggleLinePrefix(state, "- "));
+      case "checklist":
+        return apply(toggleLinePrefix(state, "- [ ] "));
+      case "link":
+        return apply(insertLink(state));
+    }
   };
 
-  const reportCursorPos = () => {
-    const textarea = textareaRef.current;
-    if (!textarea || !onCursorChange) return;
-    const pos = textarea.selectionStart;
-    const textBefore = textarea.value.substring(0, pos);
-    const lines = textBefore.split("\n");
-    const line = lines.length;
-    const col = lines[lines.length - 1].length + 1;
-    onCursorChange({ line, col });
+  const commandRef = useRef(runCommand);
+  useEffect(() => {
+    commandRef.current = runCommand;
+  });
+  useEffect(() => subscribeEditorCommands((command) => commandRef.current(command)), []);
+
+  const insert = (command: InsertCommand) => {
+    let state = readState();
+    if (slashMenu) state = replaceRange(state, slashMenu.start, state.end, "");
+    if (command.edit) {
+      apply(command.edit(state));
+      return;
+    }
+    if (slashMenu) apply(state);
+    imageInputRef.current?.click();
   };
 
-  // Detect `/` on current line to trigger slash command popup
-  const checkSlashCommand = (currentText: string, cursorIndex: number) => {
-    const textBefore = currentText.substring(0, cursorIndex);
-    const lastNewline = textBefore.lastIndexOf("\n");
-    const lineBeforeCursor = textBefore.substring(lastNewline + 1);
+  /* ---------------------------------- Find --------------------------------- */
 
-    const slashMatch = lineBeforeCursor.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
-    if (slashMatch) {
-      const matchOffset = lineBeforeCursor.lastIndexOf("/");
-      const absoluteSlashIndex = lastNewline + 1 + matchOffset;
-      const query = slashMatch[1] || "";
+  const matches = useMemo(
+    () => (find ? findMatches(content, find.query, find) : []),
+    [content, find]
+  );
+  const matchIndex = Math.min(find?.index ?? 0, Math.max(0, matches.length - 1));
 
-      const lineCount = textBefore.split("\n").length;
-      const approxTop = Math.min(
-        Math.max(50, lineCount * 24 + 30 - (scrollContainerRef.current?.scrollTop || 0)),
-        (scrollContainerRef.current?.clientHeight || 450) - 220
-      );
+  const updateFind = (change: Partial<FindState>) => {
+    if (!find) return;
+    const next = { ...find, ...change };
+    setFind(next);
+    const match = findMatches(content, next.query, next)[next.index];
+    if (match) reveal(match.start, true);
+  };
 
+  const stepFind = (direction: 1 | -1) => {
+    if (matches.length === 0) return;
+    updateFind({ index: (matchIndex + direction + matches.length) % matches.length });
+  };
+
+  const replaceCurrent = (replacement: string) => {
+    const match = matches[matchIndex];
+    if (!find || !match) return;
+    const next = replaceRange(readState(), match.start, match.end, replacement);
+    apply(next, { focus: false });
+    // Go on after the replaced text, even when it contains the search text
+    const following = findMatches(next.text, find.query, find).findIndex(
+      ({ start }) => start >= next.end
+    );
+    setFind({ ...find, index: Math.max(0, following) });
+  };
+
+  const replaceAll = (replacement: string) => {
+    const text = replaceMatches(content, matches, replacement);
+    apply({ text, start: 0, end: 0 }, { focus: false });
+    toast.success(`Replaced ${matches.length} ${matches.length === 1 ? "match" : "matches"}`);
+  };
+
+  const closeFind = () => {
+    const match = matches[matchIndex];
+    setFind(null);
+    textareaRef.current?.focus({ preventScroll: true });
+    if (match) textareaRef.current?.setSelectionRange(match.start, match.end);
+  };
+
+  /* --------------------------------- Typing -------------------------------- */
+
+  const updateSlashMenu = (state: TextState) => {
+    const line = state.text.slice(state.text.lastIndexOf("\n", state.start - 1) + 1, state.start);
+    const query = line.match(/(?:^|\s)\/([\w-]*)$/)?.[1];
+    if (query === undefined) {
+      dismissedSlashRef.current = -1;
+      setSlashMenu(null);
+      return;
+    }
+    const start = state.start - query.length - 1;
+    if (start === dismissedSlashRef.current) return;
+    requestAnimationFrame(() => {
+      const container = scrollRef.current;
+      const rect = measure(start);
+      if (!container || !rect) return;
+      const box = container.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.left - box.left, box.width - MENU_WIDTH - 8));
+      const opensUp = rect.bottom + MENU_HEIGHT > box.bottom && rect.top - box.top > MENU_HEIGHT;
+      setSlashIndex(0);
       setSlashMenu({
-        isOpen: true,
+        start,
         query,
-        slashIndex: absoluteSlashIndex,
-        position: { top: Math.max(45, approxTop), left: 24 },
+        position: opensUp
+          ? { left, bottom: box.bottom - rect.top + 4 }
+          : { left, top: rect.bottom - box.top + 4 },
       });
-    } else {
-      if (slashMenu.isOpen) {
-        setSlashMenu((prev) => ({ ...prev, isOpen: false }));
-      }
-    }
+    });
   };
 
-  const handleSelectSlashCommand = (cmd: SlashCommand) => {
-    if (cmd.id === "image") {
-      setSlashMenu((prev) => ({ ...prev, isOpen: false }));
-      imageInputRef.current?.click();
-      return;
-    }
+  const slashCommands = slashMenu ? filterInsertCommands(slashMenu.query) : [];
 
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    const start = slashMenu.slashIndex >= 0 ? slashMenu.slashIndex : textarea.selectionStart;
-    const end = textarea.selectionStart;
-    const liveContent = textarea.value;
-
-    const before = liveContent.substring(0, start);
-    const after = liveContent.substring(end);
-    const snippet = cmd.snippet;
-    const newContent = before + snippet + after;
-
-    pushHistory(newContent, true);
-    setSlashMenu((prev) => ({ ...prev, isOpen: false }));
-
-    setTimeout(() => {
-      textarea.focus();
-      const newCursor = start + snippet.length;
-      textarea.setSelectionRange(newCursor, newCursor);
-      handleCursorScroll();
-      reportCursorPos();
-    }, 0);
+  const handleChange = () => {
+    const state = readState();
+    getHistory().record(state, { typing: true });
+    onChange(state.text);
+    publishUndoState();
+    updateSlashMenu(state);
+    reveal(state.end, isTypewriter);
   };
 
-  // Image Upload, Paste & Drop Handler
-  const handleUploadImageFile = async (file: File) => {
-    if (!file.type.startsWith("image/")) {
-      toast.error("Please provide an image file");
-      return;
-    }
-
-    // 5MB size limit
-    const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
-    if (file.size > MAX_IMAGE_SIZE) {
-      toast.error(`Image too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum size is 5MB.`);
-      return;
-    }
-
-    try {
-      const cleanName = file.name.replace(/\.[^/.]+$/, "");
-      const { uri } = await mediaRepository.saveImage(file, cleanName);
-      const snippet = `\n![${cleanName || "Visual"}](${uri})\n`;
-      insertSnippet(snippet, "", "");
-      toast.success(`Image "${cleanName || "Visual"}" stored locally`);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Failed to store image offline";
-      toast.error(message);
-    }
-  };
-
-  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = e.clipboardData.items;
-    if (items) {
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.type.startsWith("image/")) {
-          e.preventDefault();
-          const file = item.getAsFile();
-          if (file) {
-            handleUploadImageFile(file);
-          }
-          return;
-        }
-      }
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLTextAreaElement>) => {
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
-      const imageFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
-      if (imageFiles.length > 0) {
-        e.preventDefault();
-        imageFiles.forEach((file) => handleUploadImageFile(file));
-      }
+  const handleSelect = () => {
+    const { text, start, end } = readState();
+    const history = getHistory();
+    if (history.text === text) history.select(start, end);
+    if (slashMenu && (start !== end || start <= slashMenu.start)) setSlashMenu(null);
+    if (onCaretChange) {
+      const before = text.slice(0, end);
+      onCaretChange({
+        line: before.split("\n").length,
+        column: end - before.lastIndexOf("\n"),
+      });
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Undo: Ctrl+Z / Cmd+Z (without shift)
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
-      e.preventDefault();
-      handleUndo();
-      return;
-    }
+    // Enter and the arrow keys belong to the keyboard's own suggestions
+    if (e.nativeEvent.isComposing) return;
 
-    // Redo: Ctrl+Y / Cmd+Y or Ctrl+Shift+Z / Cmd+Shift+Z
-    if (
-      ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") ||
-      ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "z")
-    ) {
-      e.preventDefault();
-      handleRedo();
-      return;
-    }
-
-    // Find & Replace: Ctrl+F / Cmd+F or Ctrl+H / Cmd+H
-    if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "f" || e.key.toLowerCase() === "h")) {
-      e.preventDefault();
-      setIsFindOpen(true);
-      return;
-    }
-
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
-      e.preventDefault();
-      insertSnippet("**", "**", "bold text");
-      return;
-    }
-
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i") {
-      e.preventDefault();
-      insertSnippet("*", "*", "italic text");
-      return;
-    }
-
-    // Smart List Continuation & List Exit on Enter
-    if (e.key === "Enter" && !slashMenu.isOpen && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-      const textarea = textareaRef.current;
-      if (textarea) {
-        const start = textarea.selectionStart;
-        const end = textarea.selectionEnd;
-        if (start === end) {
-          const val = textarea.value;
-          const textBefore = val.substring(0, start);
-          const lastNewline = textBefore.lastIndexOf("\n");
-          const currentLine = textBefore.substring(lastNewline + 1);
-
-          // 1. Task item: "- [ ] " or "- [x] "
-          const taskMatch = currentLine.match(/^(\s*[-*+]\s+\[[ xX]?\]\s*)(.*)$/);
-          if (taskMatch) {
-            e.preventDefault();
-            const prefix = taskMatch[1];
-            const itemContent = taskMatch[2];
-            if (!itemContent.trim()) {
-              // Empty task line -> exit list by clearing the prefix
-              const lineStart = lastNewline + 1;
-              const newVal = val.substring(0, lineStart) + val.substring(start);
-              pushHistory(newVal, true);
-              setTimeout(() => {
-                textarea.setSelectionRange(lineStart, lineStart);
-                handleCursorScroll();
-                reportCursorPos();
-              }, 0);
-              return;
-            } else {
-              // Non-empty task line -> continue with unchecked task
-              const nextItem = "\n" + prefix.replace(/\[[xX]\]/, "[ ]");
-              insertSnippet(nextItem, "", "");
-              return;
-            }
-          }
-
-          // 2. Numbered list item: "1. "
-          const numMatch = currentLine.match(/^(\s*)(\d+)\.\s+(.*)$/);
-          if (numMatch) {
-            e.preventDefault();
-            const indent = numMatch[1];
-            const num = parseInt(numMatch[2], 10);
-            const itemContent = numMatch[3];
-            if (!itemContent.trim()) {
-              // Empty numbered line -> exit list
-              const lineStart = lastNewline + 1;
-              const newVal = val.substring(0, lineStart) + val.substring(start);
-              pushHistory(newVal, true);
-              setTimeout(() => {
-                textarea.setSelectionRange(lineStart, lineStart);
-                handleCursorScroll();
-                reportCursorPos();
-              }, 0);
-              return;
-            } else {
-              const nextItem = `\n${indent}${num + 1}. `;
-              insertSnippet(nextItem, "", "");
-              return;
-            }
-          }
-
-          // 3. Bullet list item: "- " or "* " or "+ "
-          const bulletMatch = currentLine.match(/^(\s*[-*+]\s+)(.*)$/);
-          if (bulletMatch) {
-            e.preventDefault();
-            const prefix = bulletMatch[1];
-            const itemContent = bulletMatch[2];
-            if (!itemContent.trim()) {
-              // Empty bullet line -> exit list
-              const lineStart = lastNewline + 1;
-              const newVal = val.substring(0, lineStart) + val.substring(start);
-              pushHistory(newVal, true);
-              setTimeout(() => {
-                textarea.setSelectionRange(lineStart, lineStart);
-                handleCursorScroll();
-                reportCursorPos();
-              }, 0);
-              return;
-            } else {
-              const nextItem = `\n${prefix}`;
-              insertSnippet(nextItem, "", "");
-              return;
-            }
-          }
-
-          // 4. Blockquote: "> "
-          const quoteMatch = currentLine.match(/^(\s*>\s+)(.*)$/);
-          if (quoteMatch) {
-            e.preventDefault();
-            const prefix = quoteMatch[1];
-            const quoteContent = quoteMatch[2];
-            if (!quoteContent.trim()) {
-              const lineStart = lastNewline + 1;
-              const newVal = val.substring(0, lineStart) + val.substring(start);
-              pushHistory(newVal, true);
-              setTimeout(() => {
-                textarea.setSelectionRange(lineStart, lineStart);
-                handleCursorScroll();
-                reportCursorPos();
-              }, 0);
-              return;
-            } else {
-              insertSnippet(`\n${prefix}`, "", "");
-              return;
-            }
-          }
-        }
+    if (slashCommands.length > 0) {
+      const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+      if (step) {
+        e.preventDefault();
+        setSlashIndex((i) => (i + step + slashCommands.length) % slashCommands.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        insert(slashCommands[slashIndex]);
+        return;
+      }
+      if (e.key === "Escape" && slashMenu) {
+        e.preventDefault();
+        dismissedSlashRef.current = slashMenu.start;
+        setSlashMenu(null);
+        return;
       }
     }
 
-    // Auto-pair wrapping when text is selected
-    const PAIRS: Record<string, string> = {
-      "(": ")",
-      "[": "]",
-      "{": "}",
-      '"': '"',
-      "'": "'",
-      "`": "`",
-      "*": "*",
-      "~": "~",
-    };
-
-    if (PAIRS[e.key] && !e.ctrlKey && !e.metaKey && !slashMenu.isOpen) {
-      const textarea = textareaRef.current;
-      if (textarea) {
-        const start = textarea.selectionStart;
-        const end = textarea.selectionEnd;
-        const val = textarea.value;
-        if (start !== end) {
-          e.preventDefault();
-          const open = e.key;
-          const close = PAIRS[e.key];
-          const selected = val.substring(start, end);
-          const newVal = val.substring(0, start) + open + selected + close + val.substring(end);
-          pushHistory(newVal, true);
-          setTimeout(() => {
-            textarea.setSelectionRange(start + 1, end + 1);
-            reportCursorPos();
-          }, 0);
-          return;
-        }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      const command = e.shiftKey ? (key === "z" ? "redo" : undefined) : SHORTCUTS[key];
+      if (command) {
+        e.preventDefault();
+        runCommand(command);
       }
+      return;
     }
 
-    // Tab / Shift+Tab for indenting / unindenting
-    if (e.key === "Tab" && !slashMenu.isOpen) {
-      e.preventDefault();
-      const textarea = textareaRef.current;
-      if (textarea) {
-        const start = textarea.selectionStart;
-        const end = textarea.selectionEnd;
-        const val = textarea.value;
-
-        if (e.shiftKey) {
-          // Unindent lines
-          const lineStart = val.lastIndexOf("\n", start - 1) + 1;
-          const lineEnd = val.indexOf("\n", end);
-          const actualEnd = lineEnd === -1 ? val.length : lineEnd;
-          const block = val.substring(lineStart, actualEnd);
-          const unindented = block
-            .split("\n")
-            .map((line) => line.replace(/^ {1,2}/, ""))
-            .join("\n");
-          const newVal = val.substring(0, lineStart) + unindented + val.substring(actualEnd);
-          pushHistory(newVal, true);
-          setTimeout(() => {
-            textarea.setSelectionRange(
-              Math.max(lineStart, start - 2),
-              Math.max(lineStart, end - (block.length - unindented.length))
-            );
-            reportCursorPos();
-          }, 0);
-          return;
-        } else {
-          // If multiple lines selected, indent all; otherwise insert 2 spaces
-          if (start !== end && val.substring(start, end).includes("\n")) {
-            const lineStart = val.lastIndexOf("\n", start - 1) + 1;
-            const lineEnd = val.indexOf("\n", end);
-            const actualEnd = lineEnd === -1 ? val.length : lineEnd;
-            const block = val.substring(lineStart, actualEnd);
-            const indented = block
-              .split("\n")
-              .map((line) => "  " + line)
-              .join("\n");
-            const newVal = val.substring(0, lineStart) + indented + val.substring(actualEnd);
-            pushHistory(newVal, true);
-            setTimeout(() => {
-              textarea.setSelectionRange(start + 2, end + (indented.length - block.length));
-              reportCursorPos();
-            }, 0);
-            return;
-          } else {
-            insertSnippet("  ");
-            return;
-          }
-        }
+    const state = readState();
+    if (e.key === "Enter" && !e.shiftKey) {
+      const next = continueList(state);
+      if (next) {
+        e.preventDefault();
+        apply(next);
       }
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      apply(e.shiftKey ? outdent(state) : indent(state));
+    } else if (PAIRS[e.key] && state.start !== state.end) {
+      e.preventDefault();
+      apply(insertAround(state, e.key, PAIRS[e.key]));
     }
   };
 
-  const handleContainerRef = (node: HTMLDivElement | null) => {
-    (scrollContainerRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
-    if (typeof scrollRef === "function") {
-      scrollRef(node);
-    } else if (scrollRef && "current" in scrollRef) {
-      (scrollRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+  /* --------------------------------- Images -------------------------------- */
+
+  const noteIdRef = useRef(noteId);
+  useEffect(() => {
+    noteIdRef.current = noteId;
+  }, [noteId]);
+
+  const addImages = async (files: File[]) => {
+    const images: string[] = [];
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) {
+        toast.error(`"${file.name}" is not an image`);
+      } else if (file.size > MAX_IMAGE_SIZE) {
+        toast.error(`"${file.name}" is too large. Images can be up to 5 MB.`);
+      } else {
+        const name = file.name.replace(/\.[^.]+$/, "").replace(/[[\]]/g, "") || "Image";
+        try {
+          images.push(`![${name}](${await mediaRepository.saveImage(file, name)})`);
+        } catch {
+          toast.error(`"${file.name}" could not be saved on this device`);
+        }
+      }
     }
+    if (images.length === 0) return;
+    if (noteId !== noteIdRef.current) {
+      toast.error("The image was not added, because another note was opened");
+      return;
+    }
+    const { text, end } = readState();
+    const gap = end === 0 || text[end - 1] === "\n" ? "" : "\n\n";
+    apply(replaceRange({ text, start: end, end }, end, end, `${gap}${images.join("\n\n")}\n`));
   };
+
+  const imagesIn = (data: DataTransfer) =>
+    Array.from(data.files).filter((file) => file.type.startsWith("image/"));
+
+  const textClass = cn(TEXT_CLASS, isTypewriter && "pb-[50vh]");
 
   return (
-    <div
-      className={cn(
-        "flex-1 flex flex-col h-full bg-background overflow-hidden relative font-sans",
-        borderRight && "border-r border-border/70"
-      )}
-    >
-      <Corners size="sm" offset="border" weight="thin" light />
-
-      {/* Hidden file input for image upload */}
+    <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       <input
-        type="file"
         ref={imageInputRef}
+        type="file"
         accept="image/*"
+        multiple
+        hidden
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) handleUploadImageFile(file);
+          void addImages(Array.from(e.target.files ?? []));
           e.target.value = "";
         }}
-        className="hidden"
       />
 
-      {/* Floating formatting toolbar: on mobile devices, hidden while keyboard is active */}
-      <div className={cn(keyboardVisible && "hidden md:block")}>
-        <EditorToolbar
-          canUndo={canUndo}
-          canRedo={canRedo}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          onInsert={insertSnippet}
-          onInsertImage={() => imageInputRef.current?.click()}
+      {!hideToolbar && <EditorToolbar {...undoState} onCommand={runCommand} onInsert={insert} />}
+
+      {find && (
+        <FindReplaceBar
+          find={{ ...find, index: matchIndex }}
+          count={matches.length}
+          onChange={updateFind}
+          onStep={stepFind}
+          onReplace={replaceCurrent}
+          onReplaceAll={replaceAll}
+          onClose={closeFind}
         />
-      </div>
+      )}
 
-      {/* Find & Replace Bar Dock */}
-      <FindReplaceBar
-        isOpen={isFindOpen}
-        onClose={() => setIsFindOpen(false)}
-        content={content}
-        onReplace={(newVal) => pushHistory(newVal, true)}
-        onHighlightMatch={(start, end, focusEditor = true) => {
-          const textarea = textareaRef.current;
-          if (textarea) {
-            if (focusEditor) {
-              textarea.focus();
-            }
-            textarea.setSelectionRange(start, end);
-            reportCursorPos();
-          }
-        }}
-      />
-
-      {/* Editor Textarea with Typewriter Scrolling Mode, Slash Commands & Image Drag/Paste */}
-      <div
-        ref={handleContainerRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const max = el.scrollHeight - el.clientHeight;
-          const ratio = max > 0 ? el.scrollTop / max : 0;
-          onScrollContainer?.(el.scrollTop, ratio);
-        }}
-        className={cn(
-          "flex-1 pt-3.5 px-3.5 pb-8 sm:p-6 overflow-y-auto relative",
-          isTypewriter ? "pb-[50vh]" : keyboardVisible ? "pb-20 sm:pb-8" : ""
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={onScroll}
+          className="h-full overflow-y-auto overscroll-contain"
+        >
+          <div className="mx-auto grid min-h-full max-w-3xl">
+            {/* The same text again, invisible: it gives the textarea its height,
+                shows the search matches and tells where the caret is. */}
+            <div
+              ref={mirrorRef}
+              aria-hidden
+              className={cn(textClass, "pointer-events-none text-transparent select-none")}
+            >
+              <MarkedText text={content} matches={matches} current={matchIndex} />
+              {/* Keeps the last line, and the caret at the very end, measurable */}
+              {"​"}
+            </div>
+            <textarea
+              ref={textareaRef}
+              value={content}
+              onChange={handleChange}
+              onSelect={handleSelect}
+              onKeyDown={handleKeyDown}
+              onBlur={() => setSlashMenu(null)}
+              onPaste={(e) => {
+                // Text copied from a document often brings a picture of itself along
+                const images = imagesIn(e.clipboardData);
+                if (images.length === 0 || e.clipboardData.getData("text/plain")) return;
+                e.preventDefault();
+                void addImages(images);
+              }}
+              onDrop={(e) => {
+                const images = imagesIn(e.dataTransfer);
+                if (images.length === 0) return;
+                e.preventDefault();
+                void addImages(images);
+              }}
+              aria-label="Note text"
+              placeholder="Write in Markdown, or type / to insert something"
+              spellCheck={false}
+              className={cn(
+                textClass,
+                "resize-none overflow-hidden bg-transparent caret-primary outline-none placeholder:text-muted-foreground"
+              )}
+            />
+          </div>
+        </div>
+        {slashMenu && slashCommands.length > 0 && (
+          <SlashCommandMenu
+            commands={slashCommands}
+            selectedIndex={slashIndex}
+            position={slashMenu.position}
+            onSelect={insert}
+          />
         )}
-      >
-        <textarea
-          ref={textareaRef}
-          value={content}
-          onChange={(e) => {
-            pushHistory(e.target.value, false);
-            handleCursorScroll();
-            reportCursorPos();
-            checkSlashCommand(e.target.value, e.target.selectionStart);
-          }}
-          onClick={(e) => {
-            handleCursorScroll();
-            reportCursorPos();
-            checkSlashCommand(content, (e.target as HTMLTextAreaElement).selectionStart);
-          }}
-          onKeyUp={(e) => {
-            handleCursorScroll();
-            reportCursorPos();
-            checkSlashCommand(content, (e.target as HTMLTextAreaElement).selectionStart);
-          }}
-          onSelect={reportCursorPos}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          onDrop={handleDrop}
-          placeholder="Start typing in markdown, or type / for quick elements..."
-          spellCheck={false}
-          className="w-full h-full resize-none bg-transparent text-foreground placeholder:text-muted-foreground/40 font-mono text-[16px] sm:text-[14px] leading-relaxed focus:outline-none"
-        />
-
-        {/* Floating Slash Command Menu */}
-        <SlashCommandMenu
-          isOpen={slashMenu.isOpen}
-          query={slashMenu.query}
-          onSelect={handleSelectSlashCommand}
-          onClose={() => setSlashMenu((prev) => ({ ...prev, isOpen: false }))}
-          position={slashMenu.position}
-        />
       </div>
     </div>
   );
+}
+
+function MarkedText({
+  text,
+  matches,
+  current,
+}: {
+  text: string;
+  matches: TextMatch[];
+  current: number;
+}) {
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  matches.forEach(({ start, end }, i) => {
+    parts.push(
+      text.slice(last, start),
+      <mark
+        key={start}
+        className={cn(
+          "rounded-xs text-transparent",
+          i === current ? "bg-chart-2/60" : "bg-warning-container"
+        )}
+      >
+        {text.slice(start, end)}
+      </mark>
+    );
+    last = end;
+  });
+  parts.push(text.slice(last));
+  return parts;
 }

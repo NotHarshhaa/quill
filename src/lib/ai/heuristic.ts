@@ -1,7 +1,9 @@
+import { findFencedLines, replaceOutsideCode } from "@/lib/markdown/code";
+import { extractTags } from "@/lib/tagging";
+
 /**
- * Zero-dependency heuristic NLP engine.
- * Provides instant (<5ms) offline summarization, action item extraction,
- * and keyword/tag derivation without requiring model downloads or WebGPU.
+ * The built-in rules behind the writing tools. They are instant and need no
+ * model download.
  */
 
 const STOP_WORDS = new Set([
@@ -34,177 +36,108 @@ const ACTION_VERBS = new Set([
   "discuss", "follow", "complete", "finish", "publish", "add", "remove", "organize"
 ]);
 
-/**
- * Strips markdown syntax (headers, links, asterisks, tables, codes) to produce raw text.
- */
-export function stripMarkdown(md: string): string {
-  return md
-    .replace(/^#+\s+/gm, "")
-    .replace(/\!\[.*?\]\(.*?\)/g, "")
-    .replace(/\[(.*?)\]\(.*?\)/g, "$1")
-    .replace(/(\*\*|__)(.*?)\1/g, "$2")
-    .replace(/(\*|_)(.*?)\1/g, "$2")
-    .replace(/`{1,3}.*?`{1,3}/gs, "")
-    .replace(/^>\s+/gm, "")
-    .replace(/^[-*+]\s+/gm, "")
-    .replace(/^\d+\.\s+/gm, "")
-    .replace(/\|.*?\|/g, "")
+/** The lines of a note that are not in a code block. */
+function getTextLines(markdown: string): string[] {
+  const lines = markdown.split("\n");
+  const fenced = findFencedLines(lines);
+  return lines.map((line, i) => (fenced[i] ? "" : line));
+}
+
+/** The sentences of a note, without headings, lists, tables or code. */
+function getProse(markdown: string): string {
+  return getTextLines(markdown)
+    .join("\n")
+    .split(/\n\s*\n/)
+    .map((block) =>
+      block
+        .split("\n")
+        .filter((line) => line.trim() && !/^\s*(#{1,6}\s|\||>\s*\[!|-{3,}$)/.test(line))
+        .map((line) => line.replace(/^\s*(?:>\s*)*(?:(?:[-*+]|\d+\.)\s+)?(?:\[[ xX]\]\s+)?/, ""))
+        .join(" ")
+    )
+    .join("\n")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1")
+    .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2")
+    .replace(/(^|\s)#[\p{L}\p{N}_-]+/gu, "$1")
+    .replace(/[ \t]+/g, " ")
     .trim();
 }
 
-/**
- * TextRank-inspired frequency-weighted extractive summarizer.
- */
-export function heuristicSummarize(markdown: string, maxSentences: number = 3): string {
-  const plain = stripMarkdown(markdown);
-  if (!plain) return "No sufficient content to summarize.";
+/** The sentences that use the note's most common words, as a list. Empty when there are none. */
+export function heuristicSummarize(markdown: string, maxSentences = 3): string {
+  const prose = getProse(markdown);
+  const sentences = prose
+    .split(/(?<=[.?!])\s+|\n/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 20 && sentence.length < 350);
 
-  // Split into sentences
-  const rawSentences = plain
-    .split(/(?<=[.?!])\s+(?=[A-Z0-9])/g)
-    .map(s => s.trim())
-    .filter(s => s.length > 20 && s.length < 350);
+  const getWords = (text: string) =>
+    (text.toLowerCase().match(/\p{L}{3,}/gu) || []).filter((word) => !STOP_WORDS.has(word));
+  const counts = new Map<string, number>();
+  for (const word of getWords(prose)) counts.set(word, (counts.get(word) || 0) + 1);
 
-  if (rawSentences.length <= maxSentences) {
-    return rawSentences.map(s => `• ${s}`).join("\n");
-  }
-
-  // Calculate word frequencies (excluding stop words)
-  const words = plain.toLowerCase().match(/\b[a-z]{3,}\b/g) || [];
-  const freqMap = new Map<string, number>();
-  for (const w of words) {
-    if (!STOP_WORDS.has(w)) {
-      freqMap.set(w, (freqMap.get(w) || 0) + 1);
-    }
-  }
-
-  // Score sentences
-  const scored = rawSentences.map((sentence, index) => {
-    const sWords = sentence.toLowerCase().match(/\b[a-z]{3,}\b/g) || [];
-    let score = 0;
-    for (const w of sWords) {
-      score += freqMap.get(w) || 0;
-    }
-    // Boost earlier sentences (lead bias)
-    const positionBoost = 1 + (1 / (index + 1)) * 0.5;
-    return {
-      sentence,
-      score: (score / Math.max(1, sWords.length)) * positionBoost,
-      index
-    };
-  });
-
-  // Pick top sentences and preserve original order
-  const topSentences = scored
+  return sentences
+    .map((sentence, index) => {
+      const words = getWords(sentence);
+      const total = words.reduce((sum, word) => sum + (counts.get(word) || 0), 0);
+      // Earlier sentences usually say what the note is about
+      const score = (total / Math.max(1, words.length)) * (1 + 0.5 / (index + 1));
+      return { sentence, score, index };
+    })
     .sort((a, b) => b.score - a.score)
     .slice(0, maxSentences)
     .sort((a, b) => a.index - b.index)
-    .map(item => `• ${item.sentence}`);
-
-  return topSentences.join("\n");
+    .map(({ sentence }) => `- ${sentence}`)
+    .join("\n");
 }
 
-/**
- * Scans markdown and extracts actionable items into - [ ] checklist format.
- */
+/** Lines that start with something to do, as a checklist. Empty when there are none. */
 export function heuristicExtractActions(markdown: string): string {
-  const lines = markdown.split("\n");
-  const extracted: string[] = [];
-  const seen = new Set<string>();
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-
-    // Check if line already has an uncompleted or completed checkbox
-    const checkboxMatch = line.match(/^[-*]\s+\[\s*\]\s+(.*)/i);
-    if (checkboxMatch) {
-      const item = checkboxMatch[1].trim();
-      if (!seen.has(item.toLowerCase())) {
-        seen.add(item.toLowerCase());
-        extracted.push(`- [ ] ${item}`);
-      }
-      continue;
-    }
-
-    // Check if it's a bullet item starting with an action verb
-    const bulletMatch = line.match(/^[-*+]\s+(.*)/);
-    const content = bulletMatch ? bulletMatch[1].trim() : line;
-    const firstWord = content.split(/\s+/)[0]?.toLowerCase().replace(/[^a-z]/g, "");
-
-    if (firstWord && ACTION_VERBS.has(firstWord) && content.length > 5 && content.length < 150) {
-      if (!seen.has(content.toLowerCase())) {
-        seen.add(content.toLowerCase());
-        extracted.push(`- [ ] ${content}`);
-      }
+  const found = new Map<string, string>();
+  for (const line of getTextLines(markdown)) {
+    const text = line.trim().replace(/^(?:>\s*)*(?:(?:[-*+]|\d+\.)\s+)?/, "");
+    if (/^\[[ xX]\]/.test(text)) continue; // already on a checklist
+    const first = text.split(/\s+/)[0].toLowerCase().replace(/[^a-z-]/g, "");
+    if (ACTION_VERBS.has(first) && text.length > 5 && text.length < 150) {
+      found.set(text.toLowerCase(), `- [ ] ${text}`);
     }
   }
-
-  if (extracted.length === 0) {
-    // Fallback: search sentences for action phrases
-    const sentences = markdown.split(/(?<=[.?!])\s+/);
-    for (const s of sentences) {
-      const clean = s.trim().replace(/^#+\s+/, "");
-      const firstWord = clean.split(/\s+/)[0]?.toLowerCase().replace(/[^a-z]/g, "");
-      if (firstWord && ACTION_VERBS.has(firstWord) && clean.length < 120) {
-        if (!seen.has(clean.toLowerCase())) {
-          seen.add(clean.toLowerCase());
-          extracted.push(`- [ ] ${clean}`);
-        }
-      }
-    }
-  }
-
-  return extracted.length > 0
-    ? extracted.join("\n")
-    : "- [ ] Review and organize note objectives\n- [ ] Follow up on key discussion points";
+  return Array.from(found.values()).join("\n");
 }
 
-/**
- * Extracts top keyword concepts suitable for hashtags (#tag).
- */
-export function heuristicExtractTags(markdown: string, existingTags: string[] = []): string[] {
-  const plain = stripMarkdown(markdown).toLowerCase();
-  const words = plain.match(/\b[a-z]{4,}\b/g) || [];
-  const freqMap = new Map<string, number>();
-
-  for (const w of words) {
-    if (!STOP_WORDS.has(w) && !ACTION_VERBS.has(w)) {
-      freqMap.set(w, (freqMap.get(w) || 0) + 1);
-    }
+/** The note's most repeated words that are not tags yet. */
+export function heuristicExtractTags(markdown: string): string[] {
+  const existing = new Set(extractTags(markdown));
+  const counts = new Map<string, number>();
+  for (const word of getProse(markdown).toLowerCase().match(/\p{L}{4,}/gu) || []) {
+    if (STOP_WORDS.has(word) || ACTION_VERBS.has(word) || existing.has(word)) continue;
+    counts.set(word, (counts.get(word) || 0) + 1);
   }
-
-  const existingSet = new Set(existingTags.map(t => t.toLowerCase().replace(/^#/, "")));
-
-  const sorted = Array.from(freqMap.entries())
-    .filter(([word, count]) => count >= 2 && !existingSet.has(word))
+  return Array.from(counts)
+    .filter(([, count]) => count >= 2)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5)
     .map(([word]) => `#${word}`);
-
-  return sorted;
 }
 
-/**
- * Cleans and formats markdown structure with consistent spacing and typography.
- */
-export function heuristicPolishMarkdown(markdown: string): string {
-  let text = markdown;
-
-  // 1. Ensure header spacing: # Header needs space after #
-  text = text.replace(/^(#{1,6})([^\s#])/gm, "$1 $2");
-
-  // 2. Ensure blank line before headers
-  text = text.replace(/([^\n])\n(#{1,6}\s+)/g, "$1\n\n$2");
-
-  // 3. Fix list formatting
-  text = text.replace(/([^\n])\n([-*+]\s+)/g, "$1\n\n$2");
-
-  // 4. Trim redundant trailing whitespace on lines
-  text = text.replace(/[ \t]+$/gm, "");
-
-  // 5. Replace 3+ consecutive newlines with 2
-  text = text.replace(/\n{3,}/g, "\n\n");
-
-  return text.trim();
+/** Tidy headings, lists and blank lines. The words and all code stay as they are. */
+export function polishMarkdown(markdown: string): string {
+  const rules: [RegExp, string][] = [
+    // "##Heading" needs a space; a single "#word" is a tag
+    [/(?<=^#{2,6})(?=[^\s#])/gm, " "],
+    // Two spaces at the end of a line mean a line break, so only longer runs go
+    [/[ \t]{3,}$/gm, ""],
+    [/(?<=[^\n])\n(?=#{1,6}\s)/g, "\n\n"],
+    [/(?<=^#{1,6}\s.*)\n(?=[^\n])/gm, "\n\n"],
+    // A list needs a blank line above it, but not between its items
+    [/(?<=^(?!(?:[-*+]|\d+\.)\s)[^\s#>|].*)\n(?=(?:[-*+]|\d+\.)\s)/gm, "\n\n"],
+  ];
+  return rules
+    .reduce((text, [pattern, value]) => replaceOutsideCode(text, pattern, () => value), markdown)
+    .split(/(^[ \t]*```[\s\S]*?^[ \t]*```.*$)/m)
+    .map((part, i) => (i % 2 ? part : part.replace(/\n{3,}/g, "\n\n")))
+    .join("")
+    .trim();
 }

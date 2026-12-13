@@ -7,7 +7,7 @@ export function cn(...inputs: ClassValue[]) {
 
 export function formatDate(timestamp: number): string {
   const date = new Date(timestamp);
-  return date.toLocaleDateString("en-US", {
+  return date.toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -20,14 +20,22 @@ export function countWords(text: string): number {
   return clean.split(/\s+/).filter(Boolean).length;
 }
 
-/**
- * Extract tags from markdown content
- */
-export function extractTags(content?: string | null): string[] {
-  if (!content || typeof content !== "string") return [];
-  const matches = content.match(/(?:^|\s)#([a-zA-Z0-9_\-]+)\b/g);
-  if (!matches) return [];
-  return Array.from(new Set(matches.map((m) => m.trim().replace(/^#/, "").toLowerCase())));
+/** True when the page is as narrow as a phone. Matches Tailwind's `md` breakpoint. */
+export const PHONE_QUERY = "(max-width: 767px)";
+
+/** Offer a file to the user: a download in the browser, "Save as" in the Android app. */
+export function downloadFile(filename: string, content: string, type: string): void {
+  const name = filename.replace(/[\\/:*?"<>|]/g, "-");
+  if (window.AndroidBridge?.saveFile) {
+    window.AndroidBridge.saveFile(name, type, content);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /**
@@ -45,7 +53,7 @@ export function sanitizeUrl(url: string): string | null {
   }
 
   // Allow http:, https:, mailto:, tel:, and relative URLs
-  if (/^(https?:|mailto:|\/|#)/i.test(trimmed)) {
+  if (/^(https?:|mailto:|tel:|\/|#)/i.test(trimmed)) {
     return url.trim();
   }
 

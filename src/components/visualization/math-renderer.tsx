@@ -1,280 +1,238 @@
-"use client";
+import { createElement, Fragment, ReactNode } from "react";
+import { CopyButton } from "./figure";
 
-import React, { useState } from "react";
-import { Corners } from "@/components/frame";
-import { Button } from "@/components/ui/button";
-import { Copy, Check, Calculator } from "lucide-react";
-import { hapticTap } from "@/lib/ui/haptics";
-import { toast } from "sonner";
+/* A small LaTeX reader that makes MathML, which the browser lays out itself. */
 
-// Greek letter dictionary
-const GREEK_MAP: Record<string, string> = {
-  alpha: "α",
-  beta: "β",
-  gamma: "γ",
-  delta: "δ",
-  epsilon: "ε",
-  zeta: "ζ",
-  eta: "η",
-  theta: "θ",
-  iota: "ι",
-  kappa: "κ",
-  lambda: "λ",
-  mu: "μ",
-  nu: "ν",
-  xi: "ξ",
-  pi: "π",
-  rho: "ρ",
-  sigma: "σ",
-  tau: "τ",
-  upsilon: "υ",
-  phi: "φ",
-  chi: "χ",
-  psi: "ψ",
-  omega: "ω",
-  Gamma: "Γ",
-  Delta: "Δ",
-  Theta: "Θ",
-  Lambda: "Λ",
-  Xi: "Ξ",
-  Pi: "Π",
-  Sigma: "Σ",
-  Phi: "Φ",
-  Psi: "Ψ",
-  Omega: "Ω",
+const SYMBOLS: Record<string, string> = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ",
+  eta: "η", theta: "θ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π",
+  rho: "ρ", sigma: "σ", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ", chi: "χ", psi: "ψ",
+  omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ",
+  Phi: "Φ", Psi: "Ψ", Omega: "Ω", infty: "∞", partial: "∂", nabla: "∇", hbar: "ℏ", ell: "ℓ",
+  emptyset: "∅", angle: "∠", degree: "°",
 };
 
-// Math symbol dictionary
-const SYMBOL_MAP: Record<string, string> = {
-  times: "×",
-  div: "÷",
-  pm: "±",
-  mp: "∓",
-  leq: "≤",
-  geq: "≥",
-  neq: "≠",
-  approx: "≈",
-  equiv: "≡",
-  infty: "∞",
-  partial: "∂",
-  nabla: "∇",
-  forall: "∀",
-  exists: "∃",
-  in: "∈",
-  notin: "∉",
-  subset: "⊂",
-  cup: "∪",
-  cap: "∩",
-  rightarrow: "→",
-  leftarrow: "←",
-  Rightarrow: "⇒",
-  Leftarrow: "⇐",
-  iff: "⇔",
-  cdot: "·",
-  ldots: "…",
-  cdots: "⋯",
-  quad: "  ",
-  qquad: "    ",
+const OPERATORS: Record<string, string> = {
+  times: "×", div: "÷", pm: "±", mp: "∓", cdot: "·", ast: "∗", leq: "≤", le: "≤", geq: "≥",
+  ge: "≥", neq: "≠", ne: "≠", approx: "≈", equiv: "≡", sim: "∼", propto: "∝", ll: "≪", gg: "≫",
+  forall: "∀", exists: "∃", in: "∈", notin: "∉", subset: "⊂", subseteq: "⊆", supset: "⊃",
+  cup: "∪", cap: "∩", setminus: "∖", land: "∧", lor: "∨", neg: "¬", to: "→", rightarrow: "→",
+  leftarrow: "←", leftrightarrow: "↔", Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔",
+  iff: "⇔", implies: "⇒", mapsto: "↦", ldots: "…", dots: "…", cdots: "⋯", mid: "|", perp: "⊥",
+  parallel: "∥", langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉",
+  "{": "{", "}": "}", "|": "‖", "%": "%", "#": "#", $: "$", "&": "&", _: "_",
 };
 
-/**
- * Lightweight, robust mathematical formula token renderer.
- * Formats LaTeX syntax into typography with superscripts, subscripts,
- * fractions, roots, and mathematical symbols.
- */
-function renderMathTokens(latex: string): React.ReactNode {
-  let text = latex.trim();
+/** Signs whose limits stand above and below them. */
+const LARGE: Record<string, string> = { sum: "∑", prod: "∏", bigcup: "⋃", bigcap: "⋂" };
+const INTEGRALS: Record<string, string> = { int: "∫", iint: "∬", oint: "∮" };
+const FUNCTIONS = new Set(
+  "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln exp det dim gcd arg deg ker".split(" ")
+);
+const LIMITS = new Set(["lim", "max", "min", "sup", "inf"]);
+const SPACES: Record<string, string> = { ",": "0.17em", ":": "0.22em", ";": "0.28em", " ": "0.3em", quad: "1em", qquad: "2em", "!": "0" };
+const ACCENTS: Record<string, string> = { hat: "^", bar: "¯", overline: "¯", vec: "→", dot: "˙", ddot: "¨", tilde: "~" };
+const FENCES: Record<string, [string, string]> = {
+  matrix: ["", ""], pmatrix: ["(", ")"], bmatrix: ["[", "]"], vmatrix: ["|", "|"], cases: ["{", ""],
+  aligned: ["", ""], align: ["", ""], "align*": ["", ""],
+};
 
-  // Strip wrapping $$ if present
-  if (text.startsWith("$$") && text.endsWith("$$")) {
-    text = text.slice(2, -2).trim();
+const tag = (name: string, ...children: ReactNode[]) => createElement(name, null, ...children);
+const operator = (text: string, props: object = {}) => createElement("mo", props, text);
+const row = (items: ReactNode[]) =>
+  items.length === 1 ? items[0] : tag("mrow", ...items.map((item, i) => <Fragment key={i}>{item}</Fragment>));
+
+class MathReader {
+  private position = 0;
+  private tokens: string[];
+
+  constructor(latex: string) {
+    this.tokens = latex.match(/\\[a-zA-Z]+|\\[\s\S]|\d+(?:[.,]\d+)*|\s+|[\s\S]/g) ?? [];
   }
 
-  // 1. Process Fractions: \frac{num}{den}
-  const fracRegex = /\\frac\{([^{}]+)\}\{([^{}]+)\}/g;
-  if (fracRegex.test(text)) {
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    text.replace(fracRegex, (match, num, den, offset) => {
-      if (offset > lastIndex) {
-        parts.push(renderSimpleTokens(text.slice(lastIndex, offset)));
-      }
-      parts.push(
-        <span key={offset} className="inline-flex flex-col items-center align-middle mx-1 text-center">
-          <span className="border-b border-foreground/70 px-1 pb-0.5 text-[0.9em] leading-none">
-            {renderMathTokens(num)}
-          </span>
-          <span className="pt-0.5 px-1 text-[0.9em] leading-none">{renderMathTokens(den)}</span>
-        </span>
-      );
-      lastIndex = offset + match.length;
-      return match;
-    });
-    if (lastIndex < text.length) {
-      parts.push(renderSimpleTokens(text.slice(lastIndex)));
+  private skipSpace() {
+    while (/^\s/.test(this.tokens[this.position] ?? "")) this.position++;
+  }
+
+  private peek(): string | undefined {
+    this.skipSpace();
+    return this.tokens[this.position];
+  }
+
+  /** The text between braces as it is, for names and units. */
+  private readText(): string {
+    if (this.peek() !== "{") return this.tokens[this.position++] ?? "";
+    this.position++;
+    let text = "";
+    while (this.position < this.tokens.length && this.tokens[this.position] !== "}") {
+      text += this.tokens[this.position++];
     }
-    return <>{parts}</>;
+    this.position++;
+    return text;
   }
 
-  // 2. Process Square Roots: \sqrt{arg} or \sqrt[n]{arg}
-  const sqrtRegex = /\\sqrt(?:\[(.*?)\])?\{([^{}]+)\}/g;
-  if (sqrtRegex.test(text)) {
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    text.replace(sqrtRegex, (match, rootN, inner, offset) => {
-      if (offset > lastIndex) {
-        parts.push(renderSimpleTokens(text.slice(lastIndex, offset)));
-      }
-      parts.push(
-        <span key={offset} className="inline-flex items-baseline align-middle mx-0.5">
-          <span className="text-xs -mr-1 align-top">{rootN ? <sup className="text-[0.7em]">{rootN}</sup> : null}</span>
-          <span className="text-[1.2em] font-serif leading-none">√</span>
-          <span className="border-t border-foreground/80 px-1 -ml-0.5 pt-0.5 text-[0.95em]">
-            {renderMathTokens(inner)}
-          </span>
-        </span>
-      );
-      lastIndex = offset + match.length;
-      return match;
-    });
-    if (lastIndex < text.length) {
-      parts.push(renderSimpleTokens(text.slice(lastIndex)));
+  /** One argument: a group in braces or a single sign. */
+  private readArgument(): ReactNode {
+    if (this.peek() === "{") {
+      this.position++;
+      const items = this.readUntil(["}"]);
+      this.position++;
+      return row(items);
     }
-    return <>{parts}</>;
+    return this.readAtom() ?? tag("mrow");
   }
 
-  return renderSimpleTokens(text);
+  readUntil(ends: string[]): ReactNode[] {
+    const items: ReactNode[] = [];
+    while (this.peek() !== undefined && !ends.includes(this.peek()!)) {
+      const item = this.readScripted();
+      if (item !== null) items.push(item);
+    }
+    return items;
+  }
+
+  /** A sign together with what is written above and below it. */
+  private readScripted(): ReactNode {
+    const name = this.peek()!.slice(1);
+    const hasLimits = this.peek()![0] === "\\" && (name in LARGE || LIMITS.has(name));
+    const base = this.readAtom();
+    let under: ReactNode = null;
+    let over: ReactNode = null;
+    for (let next = this.peek(); next === "^" || next === "_" || next === "'"; next = this.peek()) {
+      this.position++;
+      if (next === "'") over = operator("′");
+      else if (next === "^") over = this.readArgument();
+      else under = this.readArgument();
+    }
+    const target = base ?? tag("mrow");
+    if (under && over) return tag(hasLimits ? "munderover" : "msubsup", target, under, over);
+    if (under) return tag(hasLimits ? "munder" : "msub", target, under);
+    if (over) return tag(hasLimits ? "mover" : "msup", target, over);
+    return base;
+  }
+
+  private readTable(name: string): ReactNode {
+    const rows: ReactNode[][] = [[]];
+    while (this.peek() !== undefined && this.peek() !== "\\end") {
+      rows[rows.length - 1].push(row(this.readUntil(["&", "\\\\", "\\end"])));
+      if (this.peek() === "&") this.position++;
+      else if (this.peek() === "\\\\") {
+        this.position++;
+        rows.push([]);
+      }
+    }
+    this.position++;
+    this.readText();
+    const [open, close] = FENCES[name] ?? ["", ""];
+    return row([
+      open && operator(open, { stretchy: "true" }),
+      tag(
+        "mtable",
+        ...rows
+          .filter((cells) => cells.length > 0)
+          .map((cells, i) => (
+            <Fragment key={i}>{tag("mtr", ...cells.map((cell, j) => <Fragment key={j}>{tag("mtd", cell)}</Fragment>))}</Fragment>
+          ))
+      ),
+      close && operator(close, { stretchy: "true" }),
+    ]);
+  }
+
+  private readAtom(): ReactNode {
+    const token = this.peek();
+    if (token === undefined) return null;
+    if (token === "{") return this.readArgument();
+    // Nothing before it to attach to
+    if (token === "^" || token === "_") return null;
+    this.position++;
+
+    if (token[0] !== "\\") {
+      if (token === "}" || token === "&") return null;
+      if (/^\d/.test(token)) return tag("mn", token);
+      if (/^[\p{L}]$/u.test(token)) return tag("mi", token);
+      return operator(token === "-" ? "−" : token);
+    }
+
+    const name = token.slice(1);
+    if (name in SYMBOLS) return tag("mi", SYMBOLS[name]);
+    if (name in OPERATORS) return operator(OPERATORS[name]);
+    if (name in LARGE) return operator(LARGE[name], { largeop: "true" });
+    if (name in INTEGRALS) return operator(INTEGRALS[name], { largeop: "true" });
+    if (FUNCTIONS.has(name) || LIMITS.has(name)) return tag("mi", name);
+    if (name in SPACES) return createElement("mspace", { width: SPACES[name] });
+    if (name in ACCENTS) {
+      return createElement("mover", { accent: "true" }, this.readArgument(), operator(ACCENTS[name]));
+    }
+    switch (name) {
+      case "frac":
+      case "dfrac":
+      case "tfrac":
+        return tag("mfrac", this.readArgument(), this.readArgument());
+      case "binom":
+        return row([
+          operator("("),
+          createElement("mfrac", { linethickness: "0" }, this.readArgument(), this.readArgument()),
+          operator(")"),
+        ]);
+      case "sqrt": {
+        if (this.peek() !== "[") return tag("msqrt", this.readArgument());
+        this.position++;
+        const index = row(this.readUntil(["]"]));
+        this.position++;
+        return tag("mroot", this.readArgument(), index);
+      }
+      case "text":
+      case "textbf":
+      case "mathrm":
+      case "operatorname":
+        return tag("mtext", this.readText());
+      case "mathbf":
+      case "mathbb":
+      case "mathcal":
+        return createElement("mi", { className: "font-bold" }, this.readText());
+      case "left":
+      case "right": {
+        const fence = this.peek() ?? ".";
+        this.position++;
+        if (fence === ".") return null;
+        const sign = fence[0] === "\\" ? (OPERATORS[fence.slice(1)] ?? "") : fence;
+        return operator(sign, { stretchy: "true", form: name === "left" ? "prefix" : "postfix" });
+      }
+      case "begin":
+        return this.readTable(this.readText());
+      case "\\":
+        return createElement("mspace", { linebreak: "newline" });
+      case "displaystyle":
+      case "limits":
+      case "end":
+        return null;
+      default:
+        return tag("mtext", token);
+    }
+  }
 }
 
-function renderSimpleTokens(str: string): React.ReactNode {
-  // Replace Greek letters and math symbols
-  let out = str;
-  Object.keys(GREEK_MAP).forEach((k) => {
-    out = out.replace(new RegExp(`\\\\${k}\\b`, "g"), GREEK_MAP[k]);
-  });
-  Object.keys(SYMBOL_MAP).forEach((k) => {
-    out = out.replace(new RegExp(`\\\\${k}\\b`, "g"), SYMBOL_MAP[k]);
-  });
-
-  // Integrals and Summations
-  out = out.replace(/\\int\b/g, "∫");
-  out = out.replace(/\\sum\b/g, "∑");
-  out = out.replace(/\\prod\b/g, "∏");
-  out = out.replace(/\\lim\b/g, "lim");
-
-  // Format superscripts: ^{...} or ^x
-  const superRegex = /\^\{([^}]+)\}|\^([a-zA-Z0-9+-])/g;
-  // Format subscripts: _{...} or _x
-  const subRegex = /_\{([^}]+)\}|_([a-zA-Z0-9+-])/g;
-
-  // Split and render
-  const elements: React.ReactNode[] = [];
-  let buffer = "";
-
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] === "^") {
-      if (buffer) {
-        elements.push(buffer);
-        buffer = "";
-      }
-      let supContent = "";
-      if (out[i + 1] === "{") {
-        const close = out.indexOf("}", i + 2);
-        if (close !== -1) {
-          supContent = out.slice(i + 2, close);
-          i = close;
-        } else {
-          supContent = out[++i];
-        }
-      } else {
-        supContent = out[++i];
-      }
-      elements.push(
-        <sup key={`sup-${i}`} className="text-[0.75em] text-foreground font-semibold">
-          {supContent}
-        </sup>
-      );
-    } else if (out[i] === "_") {
-      if (buffer) {
-        elements.push(buffer);
-        buffer = "";
-      }
-      let subContent = "";
-      if (out[i + 1] === "{") {
-        const close = out.indexOf("}", i + 2);
-        if (close !== -1) {
-          subContent = out.slice(i + 2, close);
-          i = close;
-        } else {
-          subContent = out[++i];
-        }
-      } else {
-        subContent = out[++i];
-      }
-      elements.push(
-        <sub key={`sub-${i}`} className="text-[0.75em] text-muted-foreground font-medium">
-          {subContent}
-        </sub>
-      );
-    } else {
-      buffer += out[i];
-    }
-  }
-
-  if (buffer) elements.push(buffer);
-
-  return <>{elements}</>;
+function readMath(latex: string): ReactNode {
+  return row(new MathReader(latex.trim().replace(/^\$\$?|\$\$?$/g, "")).readUntil([]));
 }
 
 export function MathBlockRenderer({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code.trim());
-      hapticTap("light");
-      setCopied(true);
-      toast.success("Formula copied to clipboard");
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      toast.error("Failed to copy formula");
-    }
-  };
-
+  // An empty line or \\ outside a table starts a new formula
+  const lines = code.includes("\\begin") ? [code] : code.split(/\\\\|\n/).filter((line) => line.trim());
   return (
-    <div className="relative my-5 p-4 border border-border/80 bg-card/60 shadow-xs rounded-none font-serif select-text flex flex-col items-center justify-center text-center">
-      <Corners size="sm" offset="border" weight="thin" light />
-
-      {/* Copy button top right */}
-      <div className="absolute top-2 right-2 flex items-center gap-1 select-none">
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          onClick={handleCopy}
-          title="Copy LaTeX"
-          className="size-6 rounded-none text-muted-foreground hover:text-foreground"
-        >
-          {copied ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
-        </Button>
+    <div className="relative my-5 rounded-xl bg-card px-4 py-5">
+      <div className="absolute top-2 right-2">
+        <CopyButton text={code.trim()} label="Copy LaTeX" />
       </div>
-
-      <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground/70 mb-2 select-none self-start">
-        <Calculator className="size-3 text-primary" />
-        <span>EQUATION</span>
-      </div>
-
-      {/* Rendered Math Formula */}
-      <div className="text-lg sm:text-xl md:text-2xl tracking-wide text-foreground py-2 font-serif overflow-x-auto max-w-full">
-        {renderMathTokens(code)}
+      <div className="space-y-2 overflow-x-auto pr-8 text-xl">
+        {lines.map((line, i) => (
+          <div key={i}>{createElement("math", { display: "block" }, readMath(line))}</div>
+        ))}
       </div>
     </div>
   );
 }
 
 export function InlineMathRenderer({ latex }: { latex: string }) {
-  return (
-    <span className="inline-block px-1 py-0.2 mx-0.5 bg-muted/40 border border-border/40 font-serif text-[1.05em] align-baseline rounded-none select-text">
-      {renderMathTokens(latex)}
-    </span>
-  );
+  return createElement("math", null, readMath(latex));
 }

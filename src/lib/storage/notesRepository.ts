@@ -1,224 +1,190 @@
-import { INITIAL_NOTES, Note, STORAGE_KEY, ACTIVE_NOTE_KEY } from "./schema";
-import { extractTags } from "@/lib/utils";
+import { INITIAL_NOTES, Note, NoteRevision, STORAGE_KEY, ACTIVE_NOTE_KEY } from "./schema";
+import type { BackupImage } from "./mediaRepository";
+import { extractTags } from "@/lib/tagging";
+import { findFencedLines } from "@/lib/markdown/code";
+import { countWords } from "@/lib/utils";
 
-export type StorageErrorHandler = (error: string) => void;
+/** Where unreadable data is copied before the app carries on without it. */
+const DAMAGED_KEY = "quill_notes_data_damaged";
+const REVISION_INTERVAL = 5 * 60 * 1000;
+const MAX_REVISIONS = 15;
 
-function generateNoteId(): string {
-  if (typeof crypto !== "undefined" && crypto.randomUUID) {
-    return `note-${crypto.randomUUID()}`;
-  }
-  return `note-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+export interface Backup {
+  notes: Note[];
+  images: BackupImage[];
 }
 
-let onErrorHandler: StorageErrorHandler | null = null;
+let reportError: (message: string) => void = () => {};
+
+export function createNoteId(): string {
+  // randomUUID is missing on pages served without HTTPS
+  return `note-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`}`;
+}
+
+/** The first heading of a note, or an empty string. */
+export function deriveTitle(content: string): string {
+  const lines = content.split("\n");
+  const fenced = findFencedLines(lines);
+  for (let i = 0; i < lines.length; i++) {
+    const heading = fenced[i] ? null : lines[i].match(/^#{1,6}\s+(.+)$/);
+    if (heading) return heading[1].trim();
+  }
+  return "";
+}
+
+/**
+ * Keep the version a note had before an edit. Edits are saved several times a
+ * minute, so a new version is only kept when the last one is five minutes old;
+ * `force` keeps one regardless, for changes that replace the whole text.
+ */
+export function addRevision(note: Note, now: number, force = false): NoteRevision[] {
+  const revisions = note.revisions || [];
+  const latest = revisions[0];
+  if (!note.content.trim() || latest?.content === note.content) return revisions;
+  if (!force && latest && now - latest.savedAt < REVISION_INTERVAL) return revisions;
+  const revision = {
+    id: `rev-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    content: note.content,
+    savedAt: now,
+    wordCount: countWords(note.content),
+  };
+  return [revision, ...revisions].slice(0, MAX_REVISIONS);
+}
+
+/** Turn stored or imported data into a valid note. Returns null when it is not one. */
+function readNote(value: unknown): Note | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<Record<keyof Note, unknown>>;
+  const content = typeof raw.content === "string" ? raw.content : "";
+  const tags = Array.isArray(raw.tags) ? raw.tags.filter((t) => typeof t === "string") : [];
+  const time = (stamp: unknown) => (typeof stamp === "number" ? stamp : Date.now());
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : createNoteId(),
+    title: typeof raw.title === "string" ? raw.title : "Untitled",
+    content,
+    createdAt: time(raw.createdAt),
+    updatedAt: time(raw.updatedAt),
+    isPinned: Boolean(raw.isPinned),
+    tags: Array.from(new Set([...tags, ...extractTags(content)])),
+    isDeleted: Boolean(raw.isDeleted),
+    deletedAt: typeof raw.deletedAt === "number" ? raw.deletedAt : undefined,
+    revisions: Array.isArray(raw.revisions)
+      ? raw.revisions.filter((r) => typeof r?.content === "string" && typeof r?.savedAt === "number")
+      : [],
+  };
+}
+
+function readNotes(values: unknown[]): Note[] {
+  return values.map(readNote).filter((note): note is Note => note !== null);
+}
 
 export const notesRepository = {
-  setErrorHandler(handler: StorageErrorHandler | null) {
-    onErrorHandler = handler;
+  setErrorHandler(handler: (message: string) => void) {
+    reportError = handler;
   },
+
   getNotes(): Note[] {
     if (typeof window === "undefined") return INITIAL_NOTES;
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (!stored) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_NOTES));
-        return INITIAL_NOTES;
-      }
-      const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((n) => {
-          const isWelcomeLegacy =
-            n?.id === "welcome-note" &&
-            typeof n?.content === "string" &&
-            !n.content.includes("Visual Frameworks & Diagrams");
-
-          return {
-            id: n?.id || `note-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-            title: typeof n?.title === "string" ? n.title : "Untitled",
-            content: isWelcomeLegacy
-              ? INITIAL_NOTES[0].content
-              : typeof n?.content === "string"
-              ? n.content
-              : "",
-            createdAt: typeof n?.createdAt === "number" ? n.createdAt : Date.now(),
-            updatedAt: isWelcomeLegacy
-              ? Date.now()
-              : typeof n?.updatedAt === "number"
-              ? n.updatedAt
-              : Date.now(),
-            isPinned: n?.id === "welcome-note" ? true : Boolean(n?.isPinned),
-            tags: isWelcomeLegacy
-              ? INITIAL_NOTES[0].tags
-              : Array.isArray(n?.tags)
-              ? n.tags
-              : [],
-            isDeleted: Boolean(n?.isDeleted),
-            deletedAt: typeof n?.deletedAt === "number" ? n.deletedAt : undefined,
-            revisions: Array.isArray(n?.revisions) ? n.revisions : [],
-          };
-        });
-      }
-      return INITIAL_NOTES;
-    } catch {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored === null) {
+      this.saveNotes(INITIAL_NOTES);
       return INITIAL_NOTES;
     }
+    try {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) return readNotes(parsed);
+    } catch {}
+    try {
+      localStorage.setItem(DAMAGED_KEY, stored);
+    } catch {}
+    reportError(
+      `Your saved notes could not be read. The original data was kept in this browser under "${DAMAGED_KEY}".`
+    );
+    return INITIAL_NOTES;
   },
 
   saveNotes(notes: Note[]): void {
-    if (typeof window === "undefined") return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-    } catch (e) {
-      const error = e as Error & { code?: number };
-      console.error("Failed to save notes to localStorage", error);
-      const isQuotaError = error.name === "QuotaExceededError" ||
-        error.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
-        error.code === 22 ||
-        error.code === 1014;
-      if (isQuotaError) {
-        const message = "Storage quota exceeded. Some changes may not be saved. Consider exporting your notes or deleting old ones.";
-        if (onErrorHandler) {
-          onErrorHandler(message);
-        }
-      } else {
-        if (onErrorHandler) {
-          onErrorHandler("Failed to save changes. Please export your notes as backup.");
-        }
-      }
+    } catch (error) {
+      console.error("Failed to save notes", error);
+      const isFull = /quota/i.test((error as Error).name);
+      reportError(
+        isFull
+          ? "This browser's storage is full, so your last change was not saved. Make a backup, then delete some old notes."
+          : "Your last change could not be saved. Make a backup of your notes now."
+      );
     }
   },
 
-  getActiveNoteId(fallbackId: string): string {
-    if (typeof window === "undefined") return fallbackId;
+  getActiveNoteId(): string {
     try {
-      return localStorage.getItem(ACTIVE_NOTE_KEY) || fallbackId;
+      return localStorage.getItem(ACTIVE_NOTE_KEY) || "";
     } catch {
-      return fallbackId;
+      return "";
     }
   },
 
   saveActiveNoteId(id: string): void {
-    if (typeof window === "undefined") return;
     try {
       localStorage.setItem(ACTIVE_NOTE_KEY, id);
-    } catch (e) {
-      console.error("Failed to save active note id", e);
+    } catch (error) {
+      console.error("Failed to save the open note", error);
     }
   },
 
-  exportNote(note: Note): void {
-    if (typeof window === "undefined") return;
-    const blob = new Blob([note.content], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    const safeTitle = (note.title.trim() || "untitled").toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    link.href = url;
-    link.download = `${safeTitle}.md`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  createBackup({ notes, images }: Backup): string {
+    return JSON.stringify(
+      {
+        app: "quill",
+        version: "1.1",
+        exportedAt: new Date().toISOString(),
+        noteCount: notes.length,
+        notes,
+        images,
+      },
+      null,
+      2
+    );
   },
 
-  backupAllNotes(notes: Note[]): void {
-    if (typeof window === "undefined") return;
-    const backupData = {
-      app: "quill",
-      version: "1.0",
-      exportedAt: new Date().toISOString(),
-      noteCount: notes.length,
-      notes,
-    };
-    const jsonBlob = new Blob([JSON.stringify(backupData, null, 2)], {
-      type: "application/json;charset=utf-8",
-    });
-    const url = URL.createObjectURL(jsonBlob);
-    const link = document.createElement("a");
-    const dateStr = new Date().toISOString().split("T")[0];
-    link.href = url;
-    link.download = `quill-backup-${dateStr}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  },
-
-  restoreNotesFromJSON(jsonString: string): { success: boolean; count: number; notes?: Note[]; error?: string } {
+  /** Read a backup file. Throws with a message for the user when it is not one. */
+  readBackup(json: string): Backup {
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(jsonString);
-      let candidateNotes: Record<string, unknown>[] = [];
-
-      if (Array.isArray(parsed)) {
-        candidateNotes = parsed.filter((n): n is Record<string, unknown> => n !== null && typeof n === "object");
-      } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).notes)) {
-        const notes = (parsed as Record<string, unknown>).notes;
-        candidateNotes = Array.isArray(notes)
-          ? notes.filter((n): n is Record<string, unknown> => n !== null && typeof n === "object")
-          : [];
-      } else {
-        return { success: false, count: 0, error: "Invalid backup format: missing notes array" };
-      }
-
-      // Validate and clean notes
-      const validNotes: Note[] = candidateNotes
-        .filter((n) => typeof n.id === "string")
-        .map((n) => ({
-          id: n.id as string,
-          title: typeof n.title === "string" ? n.title : "Untitled",
-          content: typeof n.content === "string" ? n.content : "",
-          createdAt: typeof n.createdAt === "number" ? n.createdAt : Date.now(),
-          updatedAt: typeof n.updatedAt === "number" ? n.updatedAt : Date.now(),
-          isPinned: Boolean(n.isPinned),
-          tags: Array.isArray(n.tags) ? n.tags.filter((t: unknown) => typeof t === "string") : [],
-          isDeleted: Boolean(n.isDeleted),
-          deletedAt: typeof n.deletedAt === "number" ? n.deletedAt : undefined,
-          revisions: Array.isArray(n.revisions) ? n.revisions : [],
-        }));
-
-      if (validNotes.length === 0) {
-        return { success: false, count: 0, error: "No valid notes found in backup file" };
-      }
-
-      return { success: true, count: validNotes.length, notes: validNotes };
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Failed to parse JSON file";
-      return { success: false, count: 0, error: message };
+      parsed = JSON.parse(json);
+    } catch {
+      throw new Error("This file is not a Quill backup");
     }
+    const data = (Array.isArray(parsed) ? { notes: parsed } : parsed) as {
+      notes?: unknown;
+      images?: unknown;
+    } | null;
+    const notes = Array.isArray(data?.notes) ? readNotes(data.notes) : [];
+    if (notes.length === 0) throw new Error("There are no notes in this file");
+    const images = Array.isArray(data?.images)
+      ? data.images.filter(
+          (image): image is BackupImage =>
+            typeof image?.id === "string" &&
+            typeof image?.data === "string" &&
+            image.data.startsWith("data:image/")
+        )
+      : [];
+    return { notes, images };
   },
 
   createNoteFromMarkdown(filename: string, content: string): Note {
-    // Derive title from filename without extension or first heading
-    let title = filename.replace(/\.(md|markdown|txt)$/i, "").trim();
-    const headingMatch = content.match(/^#+\s*(.*)$/m);
-    if (headingMatch && headingMatch[1].trim()) {
-      title = headingMatch[1].trim();
-    }
-    if (!title) title = "Imported Note";
-
+    const now = Date.now();
     return {
-      id: generateNoteId(),
-      title,
+      id: createNoteId(),
+      title: deriveTitle(content) || filename.replace(/\.(md|markdown|txt)$/i, "").trim() || "Imported note",
       content,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
       isPinned: false,
       tags: extractTags(content),
       isDeleted: false,
       revisions: [],
     };
-  },
-
-  createRevision(content: string, wordCount: number, prevRevisions: Note["revisions"] = []): NonNullable<Note["revisions"]> {
-    const list = prevRevisions || [];
-    if (list.length > 0 && list[0].content === content) {
-      return list;
-    }
-    const newRev = {
-      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      content,
-      savedAt: Date.now(),
-      wordCount,
-    };
-    return [newRev, ...list].slice(0, 15);
   },
 };

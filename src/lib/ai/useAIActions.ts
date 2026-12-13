@@ -1,98 +1,128 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { aiEngine } from "@/lib/ai/aiEngine";
-import { AIAction, AIModelProgress } from "@/lib/ai/types";
+import { CheckSquare, FileText, Hash, Wand2, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
+import { aiEngine } from "@/lib/ai/aiEngine";
+import { AIAction, AIModelProgress, AIProvider } from "@/lib/ai/types";
+import { extractTags } from "@/lib/tagging";
+import { Note } from "@/lib/storage/schema";
 
-export interface AIActionDescriptor {
+/** The writing tools, in the order every menu shows them. */
+export const AI_ACTIONS: {
   action: AIAction;
   title: string;
   description: string;
-}
-
-/** Ordered list of offline AI actions shown in both the desktop menu and mobile sheet. */
-export const AI_ACTIONS: AIActionDescriptor[] = [
-  { action: "summarize", title: "TL;DR Summary", description: "Add key bullet takeaways" },
-  { action: "action_items", title: "Extract Action Items", description: "Convert to - [ ] checklist" },
-  { action: "polish", title: "Polish Structure", description: "Clean formatting & headings" },
-  { action: "tags", title: "Suggest #Tags", description: "Extract topic keywords" },
+  icon: LucideIcon;
+}[] = [
+  { action: "summarize", title: "Summarise", description: "Put the main points at the top", icon: FileText },
+  { action: "action_items", title: "Find tasks", description: "List the things to do", icon: CheckSquare },
+  { action: "polish", title: "Tidy up", description: "Fix headings, lists and spacing", icon: Wand2 },
+  { action: "tags", title: "Suggest tags", description: "Add tags for the main topics", icon: Hash },
 ];
 
-export const AI_ACTION_LABELS: Record<AIAction, string> = {
-  summarize: "Generating TL;DR Summary...",
-  action_items: "Extracting Action Items...",
-  polish: "Polishing Markdown Structure...",
-  tags: "Suggesting Tags...",
+export const PROVIDER_LABELS: Record<AIProvider, string> = {
+  heuristic: "Built-in rules",
+  webgpu: "Local model",
+  window_ai: "Browser model",
 };
 
+const NOTHING_FOUND: Record<AIAction, string> = {
+  summarize: "There is not enough text to summarise yet",
+  action_items: "No tasks found in this note",
+  polish: "This note is already tidy",
+  tags: "No repeated topics found to use as tags",
+};
+
+const DONE: Record<AIAction, string> = {
+  summarize: "Summary added",
+  action_items: "Task list added",
+  polish: "Note tidied",
+  tags: "Tags added",
+};
+
+/** Put the result of an action into the note's current text. */
+export function applyResult(action: AIAction, result: string, content: string): string {
+  switch (action) {
+    case "summarize": {
+      const summary = `> [!NOTE] Summary\n${result
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n")}\n\n`;
+      const heading = content.match(/^#\s+[^\n]+\n+/)?.[0] || "";
+      return heading + summary + content.slice(heading.length);
+    }
+    case "action_items":
+      return `${content.trimEnd()}\n\n## Tasks\n\n${result}\n`;
+    case "tags":
+      return `${content.trimEnd()}\n\n${result}\n`;
+    case "polish":
+      return result;
+  }
+}
+
+/** A model may add other text around its answer; keep only the part that was asked for. */
+function cleanResult(action: AIAction, result: string, content: string): string {
+  if (action === "action_items") {
+    return result
+      .split("\n")
+      .filter((line) => /^\s*[-*+]\s+\[[ xX]\]\s+\S/.test(line))
+      .join("\n");
+  }
+  if (action === "tags") {
+    const existing = extractTags(content);
+    return extractTags(result)
+      .filter((tag) => !existing.includes(tag))
+      .slice(0, 5)
+      .map((tag) => `#${tag}`)
+      .join(" ");
+  }
+  return result.trim();
+}
+
 /**
- * Shared offline-AI action runner. Owns the model progress subscription and
- * the note-mutation logic so the dropdown menu and the mobile bottom sheet
- * stay in lock-step.
+ * Runs the writing tools on the open note. The result goes into the note it was
+ * made for, on top of anything typed in the meantime.
  */
 export function useAIActions(
+  note: Note | undefined,
   content: string,
-  onChangeContent: (newContent: string) => void
+  editNote: (
+    id: string,
+    edit: (content: string) => string,
+    options: { keepRevision: boolean }
+  ) => void
 ) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState<AIModelProgress>({ status: "idle" });
 
-  useEffect(() => {
-    return aiEngine.subscribe(setProgress);
-  }, []);
+  useEffect(() => aiEngine.subscribe(setProgress), []);
 
   const run = async (action: AIAction) => {
+    if (!note || isProcessing) return;
     if (!content.trim()) {
-      toast.error("Note is empty. Add some text first!");
+      toast.error("This note is empty. Write something first.");
       return;
     }
-
+    setIsProcessing(true);
     try {
-      setIsProcessing(true);
-      toast.info(AI_ACTION_LABELS[action]);
-
-      const result = await aiEngine.execute(action, content);
-
-      if (action === "summarize") {
-        // Prepend TL;DR alert block at top of note
-        const summaryBlock = `> [!NOTE] TL;DR\n${result.content
-          .split("\n")
-          .map((line) => (line.startsWith(">") ? line : `> ${line}`))
-          .join("\n")}\n\n`;
-
-        // If note starts with a # Title, place TL;DR after title
-        const titleMatch = content.match(/^#\s+[^\n]+\n+/);
-        if (titleMatch) {
-          const title = titleMatch[0];
-          const rest = content.slice(title.length);
-          onChangeContent(`${title}${summaryBlock}${rest}`);
-        } else {
-          onChangeContent(`${summaryBlock}${content}`);
-        }
-        toast.success(`TL;DR added (${result.provider.toUpperCase()} in ${result.durationMs}ms)`);
-      } else if (action === "action_items") {
-        // Append action checklist at bottom
-        const checklistBlock = `\n\n### Action Items\n${result.content}\n`;
-        onChangeContent(content.trimEnd() + checklistBlock);
-        toast.success(`Action items added (${result.provider.toUpperCase()} in ${result.durationMs}ms)`);
-      } else if (action === "polish") {
-        onChangeContent(result.content);
-        toast.success(`Note polished (${result.provider.toUpperCase()} in ${result.durationMs}ms)`);
-      } else if (action === "tags") {
-        const tagsBlock = `\n\n${result.content}\n`;
-        onChangeContent(content.trimEnd() + tagsBlock);
-        toast.success(`Tags suggested: ${result.content}`);
+      const raw = await aiEngine.execute(action, content);
+      const result = cleanResult(action, raw, content);
+      if (!result || (action === "polish" && result === content.trim())) {
+        toast.info(NOTHING_FOUND[action]);
+        return;
       }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "AI action encountered an error";
-      toast.error(message);
+      editNote(note.id, (latest) => applyResult(action, result, latest), { keepRevision: true });
+      toast.success(DONE[action]);
+    } catch (error) {
+      console.error(error);
+      toast.error("That did not work. Your note was not changed.");
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const provider = aiEngine.getPreferredProvider().toUpperCase();
-
-  return { isProcessing, progress, run, provider };
+  return { isProcessing, progress, run };
 }
+
+export type AIActions = ReturnType<typeof useAIActions>;

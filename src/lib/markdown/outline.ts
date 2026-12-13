@@ -1,35 +1,38 @@
-import { slugify } from "./parser";
+import { parseMarkdown } from "./parser";
+import { toPlainText } from "./inline";
+import { BlockNode } from "./types";
 
 export interface TocHeading {
+  /** The id the preview gives this heading. */
   id: string;
   text: string;
   level: number;
 }
 
-/**
- * Extracts markdown headings (#..######) from raw note content, producing
- * anchor ids that match the ids the preview renderer assigns (via slugify,
- * de-duplicated with a numeric suffix). Shared by the Outline drawer and the
- * desktop Document Panel so both agree on anchors.
- */
+/** The headings of a note, for the outline. */
 export function extractHeadings(content: string): TocHeading[] {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const list: TocHeading[] = [];
-  const counts = new Map<string, number>();
+  const collect = (blocks: BlockNode[]): TocHeading[] =>
+    blocks.flatMap((block) => {
+      if (block.type === "blockquote" || block.type === "callout") return collect(block.children);
+      if (block.type !== "heading") return [];
+      const text = toPlainText(block.children).trim();
+      return text ? [{ id: block.id, text, level: block.level }] : [];
+    });
+  return collect(parseMarkdown(content));
+}
 
-  for (const line of lines) {
-    const match = line.match(/^(#{1,6})\s+(.*)$/);
-    if (match) {
-      const level = match[1].length;
-      const text = match[2].trim().replace(/[*_~`]/g, "");
-      if (text) {
-        const baseSlug = slugify(text);
-        const count = counts.get(baseSlug) || 0;
-        counts.set(baseSlug, count + 1);
-        const id = count === 0 ? baseSlug : `${baseSlug}-${count}`;
-        list.push({ id, text, level });
-      }
-    }
-  }
-  return list;
+/** Scroll the preview to a heading and tint it for a moment. */
+export function revealHeading(id: string): void {
+  const heading = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-preview] :is(h1, h2, h3, h4, h5, h6)")
+  ).find((element) => element.id === id && element.offsetParent !== null);
+  if (!heading) return;
+  heading.scrollIntoView({
+    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    block: "start",
+  });
+  heading.animate(
+    [{ backgroundColor: "var(--primary-container)" }, { backgroundColor: "transparent" }],
+    { duration: 1600, easing: "ease-out" }
+  );
 }

@@ -1,11 +1,11 @@
 {
   "name": "Quill — Offline Notes",
   "short_name": "Quill",
-  "description": "A fast, offline-first notes app with a split editor, hand-written markdown parser, and warm paper aesthetic.",
+  "description": "Write Markdown notes with a live page next to them. Works offline, and your notes stay on your device.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#ffffff",
+  "background_color": "#e8f1f2",
+  "theme_color": "#e8f1f2",
   "icons": [
     {
       "src": "/favicon.svg",

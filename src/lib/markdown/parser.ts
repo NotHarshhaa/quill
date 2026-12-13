@@ -1,5 +1,13 @@
-import { parseInline } from "./inline";
-import { BlockNode, CalloutVariant, MarkdownDocument, TableAlignment } from "./types";
+import { parseInline, toPlainText } from "./inline";
+import {
+  BlockNode,
+  CalloutVariant,
+  ListItem,
+  ListNode,
+  MarkdownDocument,
+  TableAlignment,
+  TableCell,
+} from "./types";
 
 function isTableDelimiter(line: string): boolean {
   const trimmed = line.trim();
@@ -14,7 +22,13 @@ function parseTableRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
   if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
-  return trimmed.split("|").map((cell) => cell.trim());
+  // `\|` is a bar inside a cell, and a bar in code or in a [[link|label]] is too
+  const cells = [""];
+  for (const part of trimmed.match(/\\\||`[^`]*`|\[\[[^\]]*\]\]|\||[^|\\`[]+|[\\`[]/g) || []) {
+    if (part === "|") cells.push("");
+    else cells[cells.length - 1] += part === "\\|" ? "|" : part;
+  }
+  return cells.map((cell) => cell.trim());
 }
 
 function parseTableAlignments(delimiterLine: string): TableAlignment[] {
@@ -23,38 +37,137 @@ function parseTableAlignments(delimiterLine: string): TableAlignment[] {
     const left = cell.startsWith(":");
     const right = cell.endsWith(":");
     if (left && right) return "center";
-    if (right) return "right";
-    if (left) return "left";
-    return "default";
+    return right ? "right" : "left";
   });
 }
 
-export function slugify(text: string): string {
+function slugify(text: string): string {
   return (
     text
       .toLowerCase()
-      .replace(/<[^>]*>/g, "")
-      .replace(/[^\w\s-]/g, "")
+      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
       .trim()
       .replace(/\s+/g, "-") || "section"
   );
 }
 
-export function parseMarkdown(markdown: string): MarkdownDocument {
-  return parseMarkdownInternal(markdown, { taskCounter: 0 });
+/** Counters that run through the whole note, including quotes and callouts. */
+interface Context {
+  tasks: number;
+  slugs: Map<string, number>;
 }
 
-/**
- * Internal parser with a shared task-counter context so that tasks nested in
- * blockquotes/callouts (parsed via recursion) keep unique, document-order indices.
- */
-function parseMarkdownInternal(
-  markdown: string,
-  ctx: { taskCounter: number }
-): MarkdownDocument {
+function uniqueSlug(text: string, { slugs }: Context): string {
+  const slug = slugify(text);
+  const count = slugs.get(slug) || 0;
+  slugs.set(slug, count + 1);
+  return count === 0 ? slug : `${slug}-${count}`;
+}
+
+interface ItemLine {
+  indent: number;
+  ordered: boolean;
+  number: number;
+  text: string;
+}
+
+function readItem(line: string | undefined): ItemLine | null {
+  const match = line?.match(/^(\s*)(?:[-*+]|(\d+)\.)\s+(.*)$/);
+  if (!match) return null;
+  return {
+    indent: match[1].replace(/\t/g, "    ").length,
+    ordered: match[2] !== undefined,
+    number: Number(match[2] || 1),
+    text: match[3].trim(),
+  };
+}
+
+function isThematicBreak(line: string): boolean {
+  return /^(\*{3,}|-{3,}|_{3,})$/.test(line.trim());
+}
+
+/** True when the line starts something other than plain paragraph text. */
+function startsBlock(lines: string[], index: number): boolean {
+  const line = lines[index];
+  const trimmed = line.trim();
+  return (
+    trimmed.startsWith("```") ||
+    trimmed.startsWith(">") ||
+    /^#{1,6}\s+/.test(line) ||
+    isThematicBreak(line) ||
+    readItem(line) !== null ||
+    isTableStart(lines, index)
+  );
+}
+
+function isTableStart(lines: string[], index: number): boolean {
+  return lines[index].includes("|") && isTableDelimiter(lines[index + 1] || "");
+}
+
+/** Read the list that starts at `start`, with any lists nested inside it. */
+function parseList(lines: string[], start: number, ctx: Context): { list: ListNode; next: number } {
+  const first = readItem(lines[start])!;
+  const list: ListNode = { type: "list", ordered: first.ordered, start: first.number, items: [] };
+  let index = start;
+
+  while (index < lines.length) {
+    if (!lines[index].trim()) {
+      // A blank line only ends the list when no item follows it
+      let peek = index;
+      while (peek < lines.length && !lines[peek].trim()) peek++;
+      const item = readItem(lines[peek]);
+      if (!item || item.indent < first.indent) break;
+      index = peek;
+      continue;
+    }
+
+    const item = readItem(lines[index]);
+    const current = list.items[list.items.length - 1];
+
+    if (!item) {
+      // Indented text carries on the item above it
+      const isContinuation = /^\s{2,}/.test(lines[index]) && !startsBlock(lines, index);
+      if (!isContinuation) break;
+      current.children = [
+        ...current.children,
+        { type: "text", value: " " },
+        ...parseInline(lines[index].trim()),
+      ];
+      index++;
+      continue;
+    }
+
+    if (current && item.indent > first.indent + 1) {
+      const nested = parseList(lines, index, ctx);
+      current.nested.push(nested.list);
+      index = nested.next;
+      continue;
+    }
+    if (item.indent < first.indent || item.ordered !== first.ordered) break;
+
+    const task = item.text.match(/^\[([ xX])\](?:\s+(.*))?$/);
+    const entry: ListItem = {
+      children: parseInline(task ? task[2] || "" : item.text),
+      nested: [],
+    };
+    if (task) {
+      entry.checked = task[1] !== " ";
+      entry.taskIndex = ctx.tasks++;
+    }
+    list.items.push(entry);
+    index++;
+  }
+
+  return { list, next: index };
+}
+
+export function parseMarkdown(markdown: string): MarkdownDocument {
+  return parseBlocks(markdown, { tasks: 0, slugs: new Map() });
+}
+
+function parseBlocks(markdown: string, ctx: Context): MarkdownDocument {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: BlockNode[] = [];
-  const headingCounts = new Map<string, number>();
   let index = 0;
 
   while (index < lines.length) {
@@ -88,7 +201,7 @@ function parseMarkdownInternal(
     }
 
     // 3. Thematic break: ---, ***, ___
-    if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) {
+    if (isThematicBreak(line)) {
       blocks.push({ type: "thematic_break" });
       index++;
       continue;
@@ -98,17 +211,12 @@ function parseMarkdownInternal(
     const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
     if (headingMatch) {
       const level = headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6;
-      const text = headingMatch[2].trim();
-      const baseSlug = slugify(text);
-      const count = headingCounts.get(baseSlug) || 0;
-      headingCounts.set(baseSlug, count + 1);
-      const id = count === 0 ? baseSlug : `${baseSlug}-${count}`;
-
+      const children = parseInline(headingMatch[2].trim().replace(/\s+#+$/, ""));
       blocks.push({
         type: "heading",
         level,
-        id,
-        children: parseInline(text),
+        id: uniqueSlug(toPlainText(children), ctx),
+        children,
       });
       index++;
       continue;
@@ -130,159 +238,59 @@ function parseMarkdownInternal(
           type: "callout",
           variant,
           title,
-          children: parseMarkdownInternal(quoteLines.slice(1).join("\n"), ctx),
+          children: parseBlocks(quoteLines.slice(1).join("\n"), ctx),
         });
       } else {
         blocks.push({
           type: "blockquote",
-          children: parseMarkdownInternal(quoteLines.join("\n"), ctx),
+          children: parseBlocks(quoteLines.join("\n"), ctx),
         });
       }
       continue;
     }
 
     // 6. Table: | Header 1 | Header 2 |
-    if (line.includes("|") && index + 1 < lines.length && isTableDelimiter(lines[index + 1])) {
+    if (isTableStart(lines, index)) {
       const rawHeaders = parseTableRow(line);
       const alignments = parseTableAlignments(lines[index + 1]);
       index += 2; // skip header and delimiter lines
 
-      const rows: { children: ReturnType<typeof parseInline>; align: TableAlignment }[][] = [];
+      const toCell = (text: string | undefined, column: number): TableCell => ({
+        children: parseInline(text || ""),
+        align: alignments[column] || "left",
+      });
+
+      const rows: TableCell[][] = [];
       while (index < lines.length) {
         const curLine = lines[index];
         const curTrim = curLine.trim();
         if (!curTrim || !curTrim.includes("|")) break;
         const rawCells = parseTableRow(curLine);
-        const rowCells = rawHeaders.map((_, colIdx) => ({
-          children: parseInline(rawCells[colIdx] || ""),
-          align: alignments[colIdx] || "default",
-        }));
-        rows.push(rowCells);
+        rows.push(rawHeaders.map((_, column) => toCell(rawCells[column], column)));
         index++;
       }
 
-      blocks.push({
-        type: "table",
-        headers: rawHeaders.map((h, colIdx) => ({
-          children: parseInline(h),
-          align: alignments[colIdx] || "default",
-        })),
-        rows,
-      });
+      blocks.push({ type: "table", headers: rawHeaders.map(toCell), rows });
       continue;
     }
 
-    // 7. Lists: unordered or ordered
-    const unorderedMatch = line.match(/^(\s*)([-*+])\s+(.*)$/);
-    const orderedMatch = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
-
-    if (unorderedMatch || orderedMatch) {
-      const isOrdered = Boolean(orderedMatch);
-      const items: { children: ReturnType<typeof parseInline>; checked?: boolean; taskIndex?: number }[] = [];
-
-      while (index < lines.length) {
-        const curLine = lines[index];
-        const uMatch = curLine.match(/^(\s*)([-*+])\s+(.*)$/);
-        const oMatch = curLine.match(/^(\s*)(\d+)\.\s+(.*)$/);
-
-        if (isOrdered ? oMatch : uMatch) {
-          const content = (isOrdered ? oMatch![3] : uMatch![3]).trim();
-          // Check for task item [ ] or [x]
-          let checked: boolean | undefined = undefined;
-          let taskIndex: number | undefined = undefined;
-          let text = content;
-          const taskMatch = content.match(/^\[([ xX])\](?:\s+(.*))?$/);
-          if (taskMatch) {
-            checked = taskMatch[1].toLowerCase() === "x";
-            taskIndex = ctx.taskCounter++;
-            text = taskMatch[2] || "";
-          }
-
-          items.push({
-            children: parseInline(text),
-            checked,
-            taskIndex,
-          });
-          index++;
-        } else if (curLine.trim() === "") {
-          // Check if next non-empty line continues the list
-          let peek = index + 1;
-          while (peek < lines.length && lines[peek].trim() === "") {
-            peek++;
-          }
-          if (peek < lines.length && (isOrdered ? lines[peek].match(/^(\s*)(\d+)\.\s+(.*)$/) : lines[peek].match(/^(\s*)([-*+])\s+(.*)$/))) {
-            index = peek;
-          } else {
-            break;
-          }
-        } else {
-          break;
-        }
-      }
-
-      blocks.push({
-        type: "list",
-        ordered: isOrdered,
-        items,
-      });
+    // 7. Lists, ordered or not, with nested lists
+    if (readItem(line)) {
+      const { list, next } = parseList(lines, index, ctx);
+      blocks.push(list);
+      index = next;
       continue;
     }
 
-    // 7. Paragraph
-    const paragraphLines: string[] = [];
-    while (index < lines.length) {
-      const cur = lines[index];
-      const curTrimmed = cur.trim();
-      if (!curTrimmed) break;
-      if (
-        curTrimmed.startsWith("```") ||
-        /^(\*{3,}|-{3,}|_{3,})$/.test(curTrimmed) ||
-        cur.match(/^#{1,6}\s+/) ||
-        curTrimmed.startsWith(">") ||
-        cur.match(/^(\s*)([-*+]|\d+\.)\s+/) ||
-        (cur.includes("|") && index + 1 < lines.length && isTableDelimiter(lines[index + 1]))
-      ) {
-        break;
-      }
-      paragraphLines.push(curTrimmed);
+    // 8. Paragraph: everything up to a blank line or another block
+    const paragraph = [trimmed];
+    index++;
+    while (index < lines.length && lines[index].trim() && !startsBlock(lines, index)) {
+      paragraph.push(lines[index].trim());
       index++;
     }
-
-    if (paragraphLines.length > 0) {
-      blocks.push({
-        type: "paragraph",
-        children: parseInline(paragraphLines.join(" ")),
-      });
-    }
+    blocks.push({ type: "paragraph", children: parseInline(paragraph.join(" ")) });
   }
 
   return blocks;
-}
-
-/**
- * Toggles a checklist item's state [ ] <-> [x] by its 0-based sequential task index.
- * The pattern must stay in sync with how parseMarkdown assigns taskIndex: it counts
- * tasks in unordered AND ordered lists, including blockquote-prefixed lines.
- */
-export function toggleTaskInMarkdown(markdown: string, targetTaskIndex: number): string {
-  const lines = markdown.split("\n");
-  let currentTaskIdx = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const match = line.match(
-      /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+\.)[ \t]+\[)([ xX])(\](?:[ \t]+.*)?)$/
-    );
-    if (match) {
-      if (currentTaskIdx === targetTaskIndex) {
-        const isChecked = match[2].toLowerCase() === "x";
-        const newChar = isChecked ? " " : "x";
-        lines[i] = `${match[1]}${newChar}${match[3]}`;
-        return lines.join("\n");
-      }
-      currentTaskIdx++;
-    }
-  }
-
-  return markdown;
 }

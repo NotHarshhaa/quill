@@ -11,7 +11,7 @@
  * somewhere sensible instead of silently doing nothing.
  */
 
-export type InstallStage =
+type InstallStage =
   | "idle"
   | "downloading"
   | "ready"
@@ -26,20 +26,14 @@ export interface InstallProgress {
   message?: string;
 }
 
-interface AndroidUpdateBridge {
-  downloadAndInstall?: (url: string, fileName: string) => void;
-  installApk?: (path: string) => void;
-}
-
 declare global {
   interface Window {
-    AndroidBridge?: AndroidUpdateBridge;
     __quillUpdateProgress?: (percent: number, stage: string) => void;
   }
 }
 
 /** True when the native installer bridge is present. */
-export function isNativeInstallerAvailable(): boolean {
+function isNativeInstallerAvailable(): boolean {
   if (typeof window === "undefined") return false;
   return typeof window.AndroidBridge?.downloadAndInstall === "function";
 }
@@ -88,7 +82,7 @@ export function downloadAndInstallApk(
     try {
       window.AndroidBridge?.downloadAndInstall?.(url, fileNameFor(url, version));
       return;
-    } catch (error) {
+    } catch {
       onProgress?.({
         stage: "error",
         percent: 0,

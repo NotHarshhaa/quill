@@ -1,4 +1,2 @@
-export * from "./types";
-export * from "./tokenizer";
-export * from "./inline";
-export * from "./parser";
+export type * from "./types";
+export { parseMarkdown } from "./parser";

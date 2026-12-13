@@ -1,66 +1,41 @@
 "use client";
 
-import React, { Component, ErrorInfo, ReactNode } from "react";
+import { Component, ErrorInfo, ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 
-interface Props {
-  children: ReactNode;
-  fallback?: ReactNode;
-}
+/** Keeps a mistake in one part from leaving an empty page. */
+export class ErrorBoundary extends Component<
+  { children: ReactNode; fallback?: ReactNode; resetKey?: unknown },
+  { failed: boolean }
+> {
+  state = { failed: false };
 
-interface State {
-  hasError: boolean;
-  error: Error | null;
-}
-
-export class ErrorBoundary extends Component<Props, State> {
-  public state: State = {
-    hasError: false,
-    error: null,
-  };
-
-  public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
 
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("Uncaught error:", error, errorInfo);
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(error, info.componentStack);
   }
 
-  private handleReset = () => {
-    this.setState({ hasError: false, error: null });
-  };
+  componentDidUpdate(previous: { resetKey?: unknown }) {
+    if (this.state.failed && previous.resetKey !== this.props.resetKey) {
+      this.setState({ failed: false });
+    }
+  }
 
-  public render() {
-    if (this.state.hasError) {
-      if (this.props.fallback) {
-        return this.props.fallback;
-      }
-
-      return (
-        <div className="h-screen w-screen flex flex-col items-center justify-center bg-background p-8">
-          <div className="max-w-md text-center space-y-4">
-            <h1 className="text-xl font-semibold text-foreground">
-              Something went wrong
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              An unexpected error occurred. Your data is safe, but the app needs to recover.
-            </p>
-            {this.state.error && (
-              <pre className="text-xs text-muted-foreground bg-muted/50 p-3 rounded text-left overflow-auto max-h-32">
-                {this.state.error.message}
-              </pre>
-            )}
-            <button
-              onClick={this.handleReset}
-              className="px-4 py-2 bg-primary text-primary-foreground rounded hover:bg-primary/90 transition-colors"
-            >
-              Try Again
-            </button>
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      this.props.fallback ?? (
+        <div className="grid h-dvh place-items-center p-6 text-center">
+          <div>
+            <h1 className="text-2xl font-medium">Something went wrong</h1>
+            <p className="mt-2 mb-6 text-muted-foreground">Your notes are still saved on this device.</p>
+            <Button onClick={() => window.location.reload()}>Reload Quill</Button>
           </div>
         </div>
-      );
-    }
-
-    return this.props.children;
+      )
+    );
   }
 }

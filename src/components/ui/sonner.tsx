@@ -1,55 +1,34 @@
-"use client"
+"use client";
 
-import { useTheme } from "next-themes"
-import { Toaster as Sonner, type ToasterProps } from "sonner"
-import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
+import { useTheme } from "next-themes";
+import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-const Toaster = ({ ...props }: ToasterProps) => {
-  const { theme = "system" } = useTheme()
+export function Toaster(props: ToasterProps) {
+  const { resolvedTheme } = useTheme();
+  // Always float above whatever is docked at the bottom of the screen
+  const bottom = "calc(var(--safe-bottom) + var(--bottom-bar-h) + 12px)";
 
   return (
     <Sonner
-      theme={theme as ToasterProps["theme"]}
-      className="toaster group"
-      offset={{
-        // Always float above whatever chrome is docked at the bottom:
-        // the phone tab bar / keyboard accessory bar, or the desktop
-        // status bar. `--bottom-bar-h` is kept in sync by the app shell.
-        bottom: "calc(var(--safe-bottom, 0px) + var(--bottom-bar-h, 0px) + 12px)",
-      }}
-      icons={{
-        success: (
-          <CircleCheckIcon className="size-4" />
-        ),
-        info: (
-          <InfoIcon className="size-4" />
-        ),
-        warning: (
-          <TriangleAlertIcon className="size-4" />
-        ),
-        error: (
-          <OctagonXIcon className="size-4" />
-        ),
-        loading: (
-          <Loader2Icon className="size-4 animate-spin" />
-        ),
-      }}
+      theme={resolvedTheme === "dark" ? "dark" : "light"}
+      offset={{ bottom, right: 16 }}
+      mobileOffset={{ bottom, left: 16, right: 16 }}
       style={
         {
-          "--normal-bg": "var(--popover)",
-          "--normal-text": "var(--popover-foreground)",
-          "--normal-border": "var(--border)",
-          "--border-radius": "var(--radius)",
+          // Material's message bar: dark on light, light on dark
+          "--normal-bg": "var(--foreground)",
+          "--normal-text": "var(--background)",
+          "--normal-border": "transparent",
+          "--border-radius": "var(--radius-xl)",
+          fontFamily: "inherit",
         } as React.CSSProperties
       }
       toastOptions={{
         classNames: {
-          toast: "cn-toast",
+          actionButton: "!h-9 !rounded-full !bg-background/15 !px-4 !text-sm !text-background",
         },
       }}
       {...props}
     />
-  )
+  );
 }
-
-export { Toaster }

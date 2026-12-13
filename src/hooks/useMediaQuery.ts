@@ -1,28 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+import { PHONE_QUERY } from "@/lib/utils";
 
-/**
- * SSR-safe `window.matchMedia` hook. Returns `defaultValue` on the server and
- * on the first client render so markup stays stable, then syncs to the real
- * media query state from an effect.
- */
-export function useMediaQuery(query: string, defaultValue = false): boolean {
-  const [matches, setMatches] = useState(defaultValue);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia(query);
-    const update = () => setMatches(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, [query]);
-
-  return matches;
+export function useMediaQuery(query: string): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const list = window.matchMedia(query);
+      list.addEventListener("change", onChange);
+      return () => list.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia(query).matches,
+    () => false
+  );
 }
 
-/** True on phone-sized viewports (< 768px), where the mobile shell takes over. */
-export function useIsMobileShell(): boolean {
-  return useMediaQuery("(max-width: 767px)");
+/** True on phone-sized screens, where one part of the app fills the screen. */
+export function useIsPhone(): boolean {
+  return useMediaQuery(PHONE_QUERY);
 }

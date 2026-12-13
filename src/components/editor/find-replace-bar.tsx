@@ -1,298 +1,122 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import {
-  Search,
-  ChevronUp,
-  ChevronDown,
-  X,
-  Replace,
-  ReplaceAll,
-} from "lucide-react";
-import { Corners } from "@/components/frame";
+import { useEffect, useRef, useState } from "react";
+import { CaseSensitive, ChevronDown, ChevronUp, Replace, WholeWord, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
+import type { FindOptions } from "@/lib/editor/edits";
 
-interface FindReplaceBarProps {
-  isOpen: boolean;
-  onClose: () => void;
-  content: string;
-  onReplace: (newContent: string) => void;
-  /** focusEditor=false while the user is typing in the bar so the textarea never steals focus */
-  onHighlightMatch?: (start: number, end: number, focusEditor?: boolean) => void;
+export interface FindState extends FindOptions {
+  query: string;
+  index: number;
+  /** Goes up each time Find is asked for, so the field takes the focus again. */
+  request: number;
 }
 
+const FIELD_CLASS =
+  "h-10 min-w-0 flex-1 bg-transparent px-4 text-base outline-none placeholder:text-muted-foreground sm:text-sm";
+const BOX_CLASS =
+  "flex min-w-48 flex-1 items-center rounded-full bg-card pr-3 focus-within:outline-2 focus-within:outline-primary";
+
 export function FindReplaceBar({
-  isOpen,
-  onClose,
-  content,
+  find,
+  count,
+  onChange,
+  onStep,
   onReplace,
-  onHighlightMatch,
-}: FindReplaceBarProps) {
-  const [query, setQuery] = useState("");
-  const [replaceQuery, setReplaceQuery] = useState("");
-  const [caseSensitive, setCaseSensitive] = useState(false);
-  const [wholeWord, setWholeWord] = useState(false);
+  onReplaceAll,
+  onClose,
+}: {
+  find: FindState;
+  count: number;
+  onChange: (change: Partial<FindState>) => void;
+  onStep: (direction: 1 | -1) => void;
+  onReplace: (replacement: string) => void;
+  onReplaceAll: (replacement: string) => void;
+  onClose: () => void;
+}) {
   const [showReplace, setShowReplace] = useState(false);
-  const [matchIndex, setMatchIndex] = useState(0);
+  const [replacement, setReplacement] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  // Compute matches
-  const matches = React.useMemo(() => {
-    if (!query) return [];
-    try {
-      let pattern = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (wholeWord) {
-        pattern = `\\b${pattern}\\b`;
-      }
-      const flags = caseSensitive ? "g" : "gi";
-      const regex = new RegExp(pattern, flags);
-      const results: { start: number; end: number }[] = [];
-      let match;
-      while ((match = regex.exec(content)) !== null) {
-        results.push({
-          start: match.index,
-          end: match.index + match[0].length,
-        });
-        if (!regex.global) break;
-      }
-      return results;
-    } catch {
-      return [];
-    }
-  }, [query, content, caseSensitive, wholeWord]);
-
-  // Focus input when opened
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }, 50);
-    }
-  }, [isOpen]);
+    // Wait for a menu that asked for this to give the focus back
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [find.request]);
 
-  // Keep match index within bounds
-  useEffect(() => {
-    if (matches.length === 0) {
-      setMatchIndex(0);
-    } else if (matchIndex >= matches.length) {
-      setMatchIndex(0);
-    }
-  }, [matches.length, matchIndex]);
-
-  // Highlight active match in editor WITHOUT stealing focus while typing in the bar
-  useEffect(() => {
-    if (matches.length > 0 && onHighlightMatch) {
-      const current = matches[Math.min(matchIndex, matches.length - 1)];
-      if (current) {
-        onHighlightMatch(current.start, current.end, false);
-      }
-    }
-  }, [matchIndex, matches, onHighlightMatch]);
-
-  const highlightCurrent = (index: number) => {
-    const current = matches[index];
-    if (current && onHighlightMatch) {
-      onHighlightMatch(current.start, current.end, true);
+  const onKeyDown = (onEnter: (e: React.KeyboardEvent) => void) => (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      onEnter(e);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
     }
   };
-
-  const handleNext = () => {
-    if (matches.length === 0) return;
-    const next = (matchIndex + 1) % matches.length;
-    setMatchIndex(next);
-    highlightCurrent(next);
-  };
-
-  const handlePrev = () => {
-    if (matches.length === 0) return;
-    const prev = (matchIndex - 1 + matches.length) % matches.length;
-    setMatchIndex(prev);
-    highlightCurrent(prev);
-  };
-
-  const handleReplaceOne = () => {
-    if (matches.length === 0) return;
-    const match = matches[matchIndex];
-    if (!match) return;
-
-    const newContent =
-      content.substring(0, match.start) +
-      replaceQuery +
-      content.substring(match.end);
-
-    onReplace(newContent);
-  };
-
-  const handleReplaceAll = () => {
-    if (matches.length === 0) return;
-    let pattern = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (wholeWord) pattern = `\\b${pattern}\\b`;
-    const regex = new RegExp(pattern, caseSensitive ? "g" : "gi");
-    // Use a replacement function to avoid special replacement patterns like $&, $1, etc.
-    const newContent = content.replace(regex, () => replaceQuery);
-    onReplace(newContent);
-  };
-
-  if (!isOpen) return null;
 
   return (
-    <div className="border-b border-border/80 bg-card/95 backdrop-blur-md px-3 py-2 text-xs select-none relative font-sans shadow-sm animate-in slide-in-from-top-1 duration-150">
-      <Corners size="sm" offset="border" weight="thin" light />
-
-      <div className="flex flex-wrap items-center gap-2">
-        {/* Search Input Box */}
-        <div className="flex items-center gap-1.5 bg-background border border-border px-2 py-1 rounded-none flex-1 min-w-[200px]">
-          <Search className="size-3 text-muted-foreground shrink-0" />
+    <div role="search" className="mx-2 mb-2 shrink-0 space-y-2 rounded-2xl bg-muted p-2 sm:mx-3">
+      <div className="flex flex-wrap items-center gap-1">
+        <div className={BOX_CLASS}>
           <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                if (e.shiftKey) handlePrev();
-                else handleNext();
-              } else if (e.key === "Escape") {
-                onClose();
-              }
-            }}
-            placeholder="Find in note..."
-            className="w-full bg-transparent focus:outline-none text-foreground font-mono text-xs placeholder:text-muted-foreground/40"
+            ref={inputRef}
+            value={find.query}
+            onChange={(e) => onChange({ query: e.target.value, index: 0 })}
+            onKeyDown={onKeyDown((e) => onStep(e.shiftKey ? -1 : 1))}
+            placeholder="Find in this note"
+            aria-label="Find in this note"
+            className={FIELD_CLASS}
           />
-          {query && (
-            <span className="text-[10.5px] font-mono text-muted-foreground whitespace-nowrap px-1">
-              {matches.length > 0 ? `${matchIndex + 1} of ${matches.length}` : "No match"}
+          {find.query && (
+            <span role="status" className="text-xs whitespace-nowrap text-muted-foreground">
+              {count ? `${find.index + 1} of ${count}` : "No matches"}
             </span>
           )}
         </div>
-
-        {/* Options: Case sensitive & Whole word */}
-        <div className="flex items-center gap-0.5">
-          <Button
-            type="button"
-            variant={caseSensitive ? "secondary" : "ghost"}
-            size="icon-xs"
-            onClick={() => setCaseSensitive((prev) => !prev)}
-            className={`h-6 w-6 font-mono font-bold text-[10px] rounded-none ${
-              caseSensitive ? "text-primary border border-primary/40" : "text-muted-foreground"
-            }`}
-            title="Match Case (Aa)"
-          >
-            Aa
-          </Button>
-          <Button
-            type="button"
-            variant={wholeWord ? "secondary" : "ghost"}
-            size="icon-xs"
-            onClick={() => setWholeWord((prev) => !prev)}
-            className={`h-6 w-6 font-mono font-bold text-[10px] rounded-none ${
-              wholeWord ? "text-primary border border-primary/40" : "text-muted-foreground"
-            }`}
-            title="Match Whole Word (\b)"
-          >
-            \b
-          </Button>
-        </div>
-
-        {/* Navigation buttons */}
-        <div className="flex items-center gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={handlePrev}
-            disabled={matches.length === 0}
-            className="h-6 w-6 rounded-none text-muted-foreground hover:text-foreground"
-            title="Previous match (Shift+Enter)"
-          >
-            <ChevronUp className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={handleNext}
-            disabled={matches.length === 0}
-            className="h-6 w-6 rounded-none text-muted-foreground hover:text-foreground"
-            title="Next match (Enter)"
-          >
-            <ChevronDown className="size-3.5" />
-          </Button>
-        </div>
-
-        {/* Toggle Replace */}
-        <Button
-          type="button"
-          variant={showReplace ? "secondary" : "outline"}
-          size="xs"
-          onClick={() => setShowReplace((prev) => !prev)}
-          className="h-6 text-[11px] px-2 rounded-none font-sans"
-        >
-          Replace
-        </Button>
-
-        {/* Close button */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          onClick={onClose}
-          className="h-6 w-6 rounded-none text-muted-foreground hover:text-foreground ml-auto"
-          title="Close (Esc)"
-        >
-          <X className="size-3.5" />
-        </Button>
+        <IconButton icon={ChevronUp} label="Previous match" shortcut="Shift+Enter" disabled={!count} onClick={() => onStep(-1)} />
+        <IconButton icon={ChevronDown} label="Next match" shortcut="Enter" disabled={!count} onClick={() => onStep(1)} />
+        <IconButton
+          icon={CaseSensitive}
+          label="Match case"
+          active={find.caseSensitive}
+          onClick={() => onChange({ caseSensitive: !find.caseSensitive, index: 0 })}
+        />
+        <IconButton
+          icon={WholeWord}
+          label="Whole words only"
+          active={find.wholeWord}
+          onClick={() => onChange({ wholeWord: !find.wholeWord, index: 0 })}
+        />
+        <IconButton
+          icon={Replace}
+          label="Replace"
+          active={showReplace}
+          onClick={() => setShowReplace((shown) => !shown)}
+        />
+        <IconButton icon={X} label="Close" shortcut="Esc" onClick={onClose} />
       </div>
-
-      {/* Replace Row */}
       {showReplace && (
-        <div className="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-border/50">
-          <div className="flex items-center gap-1.5 bg-background border border-border px-2 py-1 rounded-none flex-1 min-w-[200px]">
-            <Replace className="size-3 text-muted-foreground shrink-0" />
+        <div className="flex flex-wrap items-center gap-1">
+          <div className={BOX_CLASS}>
             <input
-              type="text"
-              value={replaceQuery}
-              onChange={(e) => setReplaceQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleReplaceOne();
-                } else if (e.key === "Escape") {
-                  onClose();
-                }
-              }}
-              placeholder="Replace with..."
-              className="w-full bg-transparent focus:outline-none text-foreground font-mono text-xs placeholder:text-muted-foreground/40"
+              value={replacement}
+              onChange={(e) => setReplacement(e.target.value)}
+              onKeyDown={onKeyDown(() => onReplace(replacement))}
+              placeholder="Replace with"
+              aria-label="Replace with"
+              className={FIELD_CLASS}
             />
           </div>
-
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="default"
-              size="xs"
-              onClick={handleReplaceOne}
-              disabled={matches.length === 0}
-              className="h-6 text-[11px] px-2 rounded-none font-sans gap-1"
-            >
-              <Replace className="size-3" />
-              <span>Replace</span>
-            </Button>
-            <Button
-              type="button"
-              variant="default"
-              size="xs"
-              onClick={handleReplaceAll}
-              disabled={matches.length === 0}
-              className="h-6 text-[11px] px-2 rounded-none font-sans gap-1"
-            >
-              <ReplaceAll className="size-3" />
-              <span>Replace All</span>
-            </Button>
-          </div>
+          <Button variant="tonal" size="sm" disabled={!count} onClick={() => onReplace(replacement)}>
+            Replace
+          </Button>
+          <Button variant="tonal" size="sm" disabled={!count} onClick={() => onReplaceAll(replacement)}>
+            Replace all
+          </Button>
         </div>
       )}
     </div>
